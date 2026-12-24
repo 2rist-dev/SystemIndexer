@@ -8,6 +8,7 @@ pub fn scan(db:&mut Connection,roots:Vec<String>,excluded:&Path)->R<()> {
  for root in roots {db.execute("INSERT INTO volumes(root) VALUES(?)",[&root])?;let v=db.last_insert_rowid();
  #[cfg(windows)] for mount in win::mounts(&root){db.execute("INSERT INTO mounts VALUES(?,?)",params![v,mount])?;}
  jobs.push_back((v,PathBuf::from(&root),None,root));}
+ super::journal_checkpoint::capture(db)?;
  let jobs=Arc::new(Mutex::new(jobs));let pending=Arc::new(AtomicI64::new(jobs.lock().unwrap().len() as i64));let ids=Arc::new(AtomicI64::new(1));let stop=Arc::new(AtomicBool::new(false));let (send,recv)=mpsc::sync_channel(4096);
  let control=std::env::var_os("SI_CONTROL").map(PathBuf::from);let workers=std::env::var("SI_WORKERS").ok().and_then(|s|s.parse::<usize>().ok()).unwrap_or_else(||thread::available_parallelism().map(|n|n.get()).unwrap_or(4)).clamp(1,64);let batch_size=std::env::var("SI_BATCH").ok().and_then(|s|s.parse::<usize>().ok()).unwrap_or(4096).clamp(128,65536);let mut handles=Vec::new();
  for _ in 0..workers {let (jobs,pending,ids,stop,send,control,excluded)=(jobs.clone(),pending.clone(),ids.clone(),stop.clone(),send.clone(),control.clone(),excluded.to_owned());handles.push(thread::spawn(move||{
@@ -28,8 +29,15 @@ pub fn scan(db:&mut Connection,roots:Vec<String>,excluded:&Path)->R<()> {
 }
 
 pub fn finalize(db:&mut Connection)->R<()> {
- db.execute_batch("CREATE INDEX IF NOT EXISTS parent_idx ON entries(parent); CREATE INDEX IF NOT EXISTS name_idx ON entries(name COLLATE NOCASE); CREATE INDEX IF NOT EXISTS identity_idx ON entries(volume,file_id) WHERE file_id IS NOT NULL;")?;db.execute_batch("DROP TABLE IF EXISTS directory_totals; CREATE TABLE directory_totals(id INTEGER PRIMARY KEY,total INTEGER NOT NULL); INSERT INTO directory_totals SELECT id,0 FROM entries WHERE kind=1; BEGIN; CREATE TEMP TABLE rollup(id INTEGER PRIMARY KEY,parent INTEGER,total INTEGER); INSERT INTO rollup SELECT id,parent,CASE WHEN kind=0 THEN bytes ELSE 0 END FROM entries; COMMIT;")?;
- {let tx=db.transaction()?;let mut read=tx.prepare("SELECT id,parent FROM rollup ORDER BY id DESC")?;let mut add=tx.prepare("UPDATE rollup SET total=total+(SELECT total FROM rollup WHERE id=?1) WHERE id=?2")?;let mut rs=read.query([])?;while let Some(r)=rs.next()?{let id:i64=r.get(0)?;if let Some(parent)=r.get::<_,Option<i64>>(1)?{add.execute(params![id,parent])?;}}drop(rs);drop(read);drop(add);tx.execute_batch("UPDATE directory_totals SET total=(SELECT total FROM rollup WHERE rollup.id=directory_totals.id); DROP TABLE rollup;")?;tx.commit()?;}
- super::upgrade::rebuild(db)?;
- Ok(())
+ // Traverse from roots, not by numeric ID: moved directories may have newer parents.
+ db.execute_batch("CREATE INDEX IF NOT EXISTS parent_idx ON entries(parent); CREATE INDEX IF NOT EXISTS name_idx ON entries(name COLLATE NOCASE); CREATE INDEX IF NOT EXISTS identity_idx ON entries(volume,file_id) WHERE file_id IS NOT NULL;")?;
+ let tx=db.transaction()?;
+ let invalid:i64=tx.query_row("SELECT count(*) FROM entries e LEFT JOIN entries p ON p.id=e.parent WHERE e.parent IS NOT NULL AND (p.id IS NULL OR p.kind<>1 OR p.volume<>e.volume)",[],|r|r.get(0))?;
+ if invalid!=0{return Err("Invalid parent relation".into())}
+ tx.execute_batch("CREATE TEMP TABLE rollup(id INTEGER PRIMARY KEY,parent INTEGER,total INTEGER,depth INTEGER); WITH RECURSIVE tree(id,parent,total,depth) AS (SELECT id,parent,CASE WHEN kind=0 THEN bytes ELSE 0 END,0 FROM entries WHERE parent IS NULL UNION ALL SELECT e.id,e.parent,CASE WHEN e.kind=0 THEN e.bytes ELSE 0 END,t.depth+1 FROM entries e JOIN tree t ON e.parent=t.id) INSERT INTO rollup SELECT * FROM tree;")?;
+ let missing:i64=tx.query_row("SELECT (SELECT count(*) FROM entries)-(SELECT count(*) FROM rollup)",[],|r|r.get(0))?;
+ if missing!=0{return Err("Cycle or unreachable entry".into())}
+ {let mut read=tx.prepare("SELECT id,parent FROM rollup ORDER BY depth DESC")?;let mut add=tx.prepare("UPDATE rollup SET total=total+(SELECT total FROM rollup WHERE id=?1) WHERE id=?2")?;let mut rs=read.query([])?;while let Some(r)=rs.next()?{let id:i64=r.get(0)?;if let Some(parent)=r.get::<_,Option<i64>>(1)?{add.execute(params![id,parent])?;}}}
+ tx.execute_batch("DROP TABLE IF EXISTS directory_totals; CREATE TABLE directory_totals(id INTEGER PRIMARY KEY,total INTEGER NOT NULL); INSERT INTO directory_totals SELECT e.id,r.total FROM entries e JOIN rollup r ON r.id=e.id WHERE e.kind=1; DROP TABLE rollup;")?;tx.commit()?;
+ super::upgrade::rebuild(db)?;Ok(())
 }

@@ -1,0 +1,5 @@
+# R7-dev.4 preview
+Parallel metadata collection uses bounded batches and scoped workers. SQLite writes and directory enumeration remain serial; pending jobs are deleted only in the same transaction as their results. Pause/cancel is observed between writes/batches.
+Windows CLI: system-indexer changes ROOT JOURNAL_ID START_USN (decimal). Reads one bounded USN V2 batch, rejects invalid journal ID or cursor, unsupported records and I/O errors. This is not yet connected to incremental updates; use existing incremental reconciliation instead. No automatic journal checkpoint advancement.
+Duplicate prefilter cache: %LOCALAPPDATA%/SystemIndexer/hash-cache-v1.sqlite, keyed by path, size and timestamps. FNV-1a fingerprint; byte comparison remains mandatory. Timestamp-preserving edits can cause missed matches; delete cache to refresh. Cache is optional and errors fall back to hashing.
+QML scrollbar separator fixed. Python/JS tests passed; Rust and Qt compiler unavailable here. Not a stable release.

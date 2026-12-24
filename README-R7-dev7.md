@@ -1,0 +1,5 @@
+# R7-dev.7
+- Targeted USN reconciliation for known uniquely indexed regular files with data/basic-info/close reasons, no exclusions and no recorded scan errors. Structural events, ambiguous FRNs and unsupported journal records select full volume reconciliation. Targeted checkpoints retain the previous journal cursor; repeated events are possible but no cursor is advanced past unprocessed changes.
+- Concurrent structural differences during targeted reconciliation fail closed; move the staged incremental database aside and run a full scan. Automatic restart is not implemented.
+- Same-parent rename preserves ID when identity is unique and old path is absent. Cross-parent moves still use delete/add. Hardlink aliases remain separate logical entries; ambiguous identity is not merged. Physical allocation deduplication is not changed.
+- Rollup uses depth, validates parents and rejects unreachable cycles. Tests exercise actual SQL, not Windows APIs. Rust/Qt compiler unavailable in this environment.

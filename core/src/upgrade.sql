@@ -6,3 +6,7 @@ CREATE VIRTUAL TABLE name_search USING fts5(name,content='entries',content_rowid
 INSERT INTO name_search(name_search) VALUES('rebuild');
 CREATE INDEX IF NOT EXISTS file_size_idx ON entries(bytes,id) WHERE kind=0;
 PRAGMA user_version=2;
+
+DROP TABLE IF EXISTS volume_physical_stats;
+CREATE TABLE volume_physical_stats AS SELECT volume,count(*) AS identities,coalesce(sum(allocated),0) AS allocated_known,count(*)-count(allocated) AS unknown FROM (SELECT volume,CASE WHEN file_id IS NULL OR file_id='' THEN 'row:'||id ELSE 'fid:'||file_id END AS identity,CASE WHEN count(allocated)=count(*) AND min(allocated)=max(allocated) THEN max(allocated) ELSE NULL END AS allocated FROM entries WHERE kind=0 GROUP BY volume,identity) GROUP BY volume;
+CREATE UNIQUE INDEX volume_physical_stats_id ON volume_physical_stats(volume);

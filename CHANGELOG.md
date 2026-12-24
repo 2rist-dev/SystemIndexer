@@ -20,3 +20,20 @@
 
 ## R7-dev.1 preview
 See R7-AUDIT.md for changes and limitations.
+
+## R7-dev.4
+- Parallel checkpoint metadata batches, USN reader CLI, persistent duplicate prefilter cache and QML syntax fix.
+
+## R7-dev.5
+- Conservative USN no-change fast path, selective checkpoint capture and full reconciliation fallback.
+- Parallel directory enumeration and bounded advisory hash cache.
+
+## R7-dev.6
+- Durable incremental queue, bounded directory listing, USN parent FRN diagnostics.
+
+## R7-dev.7
+- Conservative USN targeted directory reconciliation, unique same-parent rename, depth-based rollup and tree validation.
+
+## R7-dev.8
+
+See README-R7-dev8.md.

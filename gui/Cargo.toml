@@ -1,6 +1,6 @@
 [package]
 name = "system-indexer-gui"
-version = "0.6.0-alpha.2.13-r7.dev.3"
+version = "0.6.0-alpha.2.13-r7.dev.8"
 edition = "2021"
 [dependencies]
 cxx = "1"
