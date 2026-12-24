@@ -11,8 +11,14 @@ New-Item -ItemType Directory -Path $stage -Force | Out-Null
 foreach ($exe in @('system-indexer.exe','system-indexer-gui.exe')) {
     Copy-Item "$env:CARGO_TARGET_DIR/x86_64-pc-windows-msvc/release/$exe" $stage
 }
-Native windeployqt @('--release','--qmldir',"$Root/gui/qml","$stage/system-indexer-gui.exe")
+Native windeployqt @('--release','--no-compiler-runtime','--no-translations','--qmldir',"$Root/gui/qml","$stage/system-indexer-gui.exe")
 foreach ($file in @('system-indexer.exe','system-indexer-gui.exe','Qt6Core.dll','Qt6Qml.dll','platforms/qwindows.dll')) {
     if (!(Test-Path "$stage/$file" -PathType Leaf)) { throw "Missing $file" }
 }
+$crt = Join-Path $env:VCToolsRedistDir 'x64'
+$crtDir = Get-ChildItem -LiteralPath $crt -Directory -Filter 'Microsoft.VC*.CRT' | Sort-Object Name -Descending | Select-Object -First 1
+if (!$crtDir) { throw 'MSVC redistributable CRT not found' }
+Copy-Item "$($crtDir.FullName)/*.dll" $stage
+if (Test-Path "$stage/qmltooling") { Remove-Item -LiteralPath "$stage/qmltooling" -Recurse -Force }
+foreach ($dll in @('msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll')) { if (!(Test-Path "$stage/$dll")) { throw "Missing CRT $dll" } }
 Copy-Item README.md,CHANGELOG.md $stage

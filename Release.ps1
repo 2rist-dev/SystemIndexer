@@ -1,4 +1,4 @@
-param([Parameter(Mandatory=$true)][ValidatePattern('^v?[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?$')][string]$Version,[string]$QtDir,[switch]$BuildOnly)
+﻿param([Parameter(Mandatory=$true)][ValidatePattern('^v?[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?$')][string]$Version,[string]$QtDir,[switch]$BuildOnly)
 . "$PSScriptRoot/scripts/Local.ps1"
 Set-Location $Root
 $tag = 'v' + $Version.TrimStart('v')
@@ -13,9 +13,15 @@ if ((Native git @('rev-parse','HEAD')) -ne $commit) { throw 'HEAD changed during
 if ($BuildOnly) { return }
 $remote = Native git @('remote','get-url','origin')
 if ($remote -notmatch '^https://github\.com/2rist-dev/SystemIndexer(?:\.git)?$') { throw 'Unexpected origin' }
-$secret = Read-Host 'GitHub fine-grained token (Contents read/write)' -AsSecureString
-$ptr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secret)
-try { $token = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($ptr) } finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($ptr) }
+$secret = $null
+$tokenPath = 'G:\Я Разработчик\Мои Dev Аккаунты\Токены\SystemIndexer Local CI.txt'
+if (Test-Path -LiteralPath $tokenPath -PathType Leaf) { $token = [IO.File]::ReadAllText($tokenPath).Trim() } else { $token = '' }
+if (!$token) {
+    $secret = Read-Host 'GitHub token' -AsSecureString
+    $ptr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secret)
+    try { $token = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($ptr).Trim() } finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($ptr) }
+}
+if ($token -notmatch '^[A-Za-z0-9_]+$') { throw 'Invalid token format' }
 $headers = @{ Authorization = "Bearer $token"; Accept = 'application/vnd.github+json'; 'X-GitHub-Api-Version' = '2022-11-28' }
 $api = 'https://api.github.com/repos/2rist-dev/SystemIndexer'
 try {
@@ -45,4 +51,4 @@ try {
     }
     $published = Invoke-RestMethod -Method Patch -Uri "$api/releases/$($release.id)" -Headers $headers -ContentType 'application/json' -Body '{"draft":false}'
     Write-Host $published.html_url
-} finally { $headers.Clear(); $token = $null; $secret.Dispose() }
+} finally { $headers.Clear(); $token = $null; if ($secret) { $secret.Dispose() } }
