@@ -33,3 +33,5 @@ __pycache__/
 credentials.json
 secrets.json
 /tests/*real*.txt
+
+/Release.ps1
