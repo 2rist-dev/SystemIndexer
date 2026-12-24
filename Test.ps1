@@ -1,6 +1,7 @@
 param([string]$QtDir,[switch]$ScriptOnly)
 . "$PSScriptRoot/scripts/Local.ps1"
 Set-Location $Root
+Assert-Version
 Setup-Scripts
 Get-ChildItem tests/alpha*.py,tests/bench_batch.py | ForEach-Object { Native $PythonExe @($_.FullName) }
 Get-ChildItem tests/*.js | ForEach-Object { Native $NodeExe @($_.FullName) }

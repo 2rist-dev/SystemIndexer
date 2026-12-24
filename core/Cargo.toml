@@ -1,6 +1,6 @@
 [package]
 name = "system-indexer"
-version = "0.6.0-alpha.2.13-r5"
+version = "0.6.0-alpha.2.13-r7.dev.3"
 edition = "2021"
 [dependencies]
 rusqlite = { version = "0.32", features = ["bundled"] }

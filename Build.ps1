@@ -1,12 +1,14 @@
 param([string]$QtDir)
 . "$PSScriptRoot/scripts/Local.ps1"
 Set-Location $Root
+Assert-Version
 Setup-Qt $QtDir
 foreach ($crate in @('core','gui')) {
     Native cargo @('build','--locked','--release','--target','x86_64-pc-windows-msvc','--manifest-path',"$crate/Cargo.toml")
 }
-$stage = Join-Path $Root 'build/portable'
-if (Test-Path "$stage/Data") { throw "Existing portable/Data must be backed up and moved before rebuilding; no files deleted." }
+$live = Join-Path $Root 'build/portable'
+$stage = Join-Path $Root ('build/portable-stage-' + [guid]::NewGuid().ToString('N'))
+if (Test-Path "$live/Data") { throw "Existing portable/Data must be backed up and moved before rebuilding; no files deleted." }
 if (Test-Path $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
 New-Item -ItemType Directory -Path $stage -Force | Out-Null
 foreach ($exe in @('system-indexer.exe','system-indexer-gui.exe')) {
@@ -23,3 +25,7 @@ Copy-Item "$($crtDir.FullName)/*.dll" $stage
 if (Test-Path "$stage/qmltooling") { Remove-Item -LiteralPath "$stage/qmltooling" -Recurse -Force }
 foreach ($dll in @('msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll')) { if (!(Test-Path "$stage/$dll")) { throw "Missing CRT $dll" } }
 Copy-Item README.md,CHANGELOG.md $stage
+
+$previous = Join-Path $Root ('build/portable-previous-' + [guid]::NewGuid().ToString('N'))
+if (Test-Path $live) { Move-Item -LiteralPath $live -Destination $previous }
+try { Move-Item -LiteralPath $stage -Destination $live } catch { if (Test-Path $previous) { Move-Item -LiteralPath $previous -Destination $live }; throw }

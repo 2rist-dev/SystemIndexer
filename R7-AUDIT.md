@@ -1,0 +1,3 @@
+# R7-dev.1 preview
+Based on R6. VERSION drives Sync-Version.ps1; Cargo package version drives QML title.
+New databases use schema user_version=1. Existing databases remain unchanged; automatic legacy migration is not implemented. Previous index retained, missing target restored during discover. Previous portable directory retained after staged deployment. Local Release.ps1 intentionally excluded. Python SQL/model and static checks plus JavaScript tests passed. Rust, Qt, PowerShell and GUI smoke test not executed in this environment. Recovery is not a multi-process-safe atomic swap; do not run multiple indexers simultaneously. USN and incremental scan remain future work.

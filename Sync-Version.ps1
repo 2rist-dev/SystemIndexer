@@ -1,7 +1,8 @@
-param([string]$Version = "0.6.0-alpha.2.13-r5")
+param([string]$Version = (Get-Content -LiteralPath "$PSScriptRoot/VERSION" -Raw).Trim())
 . "$PSScriptRoot/scripts/Local.ps1"
 Set-Location $Root
 if ($Version -notmatch '^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$') { throw 'Invalid version' }
+[IO.File]::WriteAllText((Join-Path $Root "VERSION"),$Version+"`n",(New-Object Text.UTF8Encoding($false)))
 foreach ($crate in @('core','gui')) {
     $manifest = Join-Path $Root "$crate/Cargo.toml"
     $text = [IO.File]::ReadAllText($manifest)

@@ -1,6 +1,7 @@
 param([Parameter(Mandatory=$true)][ValidatePattern('^v?[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?$')][string]$Version)
 . "$PSScriptRoot/scripts/Local.ps1"
 Set-Location $Root
+Assert-Version $Version
 $tag = 'v' + $Version.TrimStart('v')
 $stage = Join-Path $Root 'build/portable'
 foreach ($file in @('system-indexer.exe','system-indexer-gui.exe','Qt6Core.dll','Qt6Qml.dll','platforms/qwindows.dll')) { if (!(Test-Path "$stage/$file" -PathType Leaf)) { throw "Missing $file; run Build.ps1" } }

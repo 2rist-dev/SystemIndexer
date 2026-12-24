@@ -1,4 +1,4 @@
-﻿$ErrorActionPreference = 'Stop'
+$ErrorActionPreference = 'Stop'
 $Root = Split-Path $PSScriptRoot -Parent
 function Native([string]$Program, [string[]]$Arguments) {
     & $Program @Arguments
@@ -26,36 +26,14 @@ function Setup-Qt([string]$QtDir) {
     $vs = Native $vswhere @('-latest','-products','*','-requires','Microsoft.VisualStudio.Component.VC.Tools.x86.x64','-property','installationPath')
     if (!$vs) { throw 'MSVC x64 tools missing' }
     $bat = Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat'
-    if ($env:SI_MSVC_READY -ne $bat) {
-        $env:Path = (
-            $env:Path -split ';' |
-            Where-Object { $_.Trim() } |
-            Select-Object -Unique
-        ) -join ';'
-
+    if ($env:SI_MSVC_READY -ne $bat -or !$env:VCToolsRedistDir) {
+        $env:Path = (($env:Path -split ';' | Where-Object { $_.Trim() } | Select-Object -Unique) -join ';')
         $env:SI_VCVARS = $bat
-        try {
-            $lines = & cmd.exe /d /c 'call "%SI_VCVARS%" >nul && set'
-            $exit = $LASTEXITCODE
-        } finally {
-            Remove-Item Env:SI_VCVARS -ErrorAction SilentlyContinue
-        }
-
-        if ($exit -ne 0) {
-            throw 'vcvars64 failed'
-        }
-
-        foreach ($line in $lines) {
-            if ($line -match '^([^=]+)=(.*)$') {
-                [Environment]::SetEnvironmentVariable(
-                    $Matches[1], $Matches[2], 'Process'
-                )
-            }
-        }
-
+        try { $lines = & cmd.exe /d /c 'call "%SI_VCVARS%" >nul && set'; $exit = $LASTEXITCODE } finally { Remove-Item Env:SI_VCVARS -ErrorAction SilentlyContinue }
+        if ($exit -ne 0) { throw 'vcvars64 failed' }
+        foreach ($line in $lines) { if ($line -match '^([^=]+)=(.*)$') { [Environment]::SetEnvironmentVariable($Matches[1],$Matches[2],'Process') } }
         $env:SI_MSVC_READY = $bat
     }
-
     $cargo = Find-Tool cargo @("$env:USERPROFILE\.cargo\bin\cargo.exe")
     $env:Path = "$(Split-Path $cargo);$env:Path"
     $candidates = @(); if ($QtDir) { $candidates += "$QtDir\bin\qmake.exe" } elseif ($env:QT_DIR) { $candidates += "$env:QT_DIR\bin\qmake.exe" }
@@ -72,4 +50,13 @@ function Setup-Qt([string]$QtDir) {
 function Assert-Clean {
     $status = @(Native git @('status','--porcelain'))
     if ($status.Count) { throw 'Commit or remove working tree changes first.' }
+}
+
+function Assert-Version([string]$Expected) {
+    $v = (Get-Content -LiteralPath "$Root/VERSION" -Raw).Trim()
+    if ($Expected -and $Expected.TrimStart('v') -ne $v) { throw "Release version mismatch: $Expected vs $v" }
+    foreach ($crate in @('core','gui')) {
+        $actual = [regex]::Match((Get-Content "$Root/$crate/Cargo.toml" -Raw),'(?m)^version\s*=\s*"([^"]+)"').Groups[1].Value
+        if ($actual -ne $v) { throw "Manifest version mismatch: $crate" }
+    }
 }
