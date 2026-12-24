@@ -1,17 +1,18 @@
-param([string]$QtDir=$env:QT_DIR)
-$ErrorActionPreference='Stop'
-Set-Location $PSScriptRoot
-if (!$QtDir) { $QtDir = @("G:\ST TOOLS\Poligon_Eco\.local\qt-6.12.1", "E:\Tools\Qt\6.8.3\msvc2022_64") | Where-Object { Test-Path "$_\bin\qmake.exe" } | Select-Object -First 1 }
-if ($QtDir) { $env:Path="$QtDir\bin;$env:Path"; $env:QMAKE="$QtDir\bin\qmake.exe" }
-if (!(Get-Command cargo -ErrorAction SilentlyContinue)) {throw 'Rust Cargo missing'}
-if (!(Get-Command qmake -ErrorAction SilentlyContinue)) {throw 'Qt 6 MSVC x64 missing; pass -QtDir'}
-& cargo build --release --manifest-path core/Cargo.toml
-if ($LASTEXITCODE) {throw 'Core build failed'}
-& cargo build --release --manifest-path gui/Cargo.toml
-if ($LASTEXITCODE) {throw 'GUI build failed'}
-New-Item -ItemType Directory -Force dist | Out-Null
-Copy-Item core/target/release/system-indexer.exe dist
-Get-Process system-indexer-gui -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq (Join-Path $PSScriptRoot "dist\system-indexer-gui.exe") } | ForEach-Object { if (!$_.CloseMainWindow()) { throw "Close SystemIndexer before deployment" }; if (!$_.WaitForExit(5000)) { throw "SystemIndexer is still running" } }
-Copy-Item gui/target/release/system-indexer-gui.exe dist -Force
-& windeployqt --release --qmldir gui/qml dist/system-indexer-gui.exe
-if ($LASTEXITCODE) {throw 'Qt deployment failed'}
+param([string]$QtDir)
+. "$PSScriptRoot/scripts/Local.ps1"
+Set-Location $Root
+Setup-Qt $QtDir
+foreach ($crate in @('core','gui')) {
+    Native cargo @('build','--locked','--release','--target','x86_64-pc-windows-msvc','--manifest-path',"$crate/Cargo.toml")
+}
+$stage = Join-Path $Root 'build/portable'
+if (Test-Path $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+New-Item -ItemType Directory -Path $stage -Force | Out-Null
+foreach ($exe in @('system-indexer.exe','system-indexer-gui.exe')) {
+    Copy-Item "$env:CARGO_TARGET_DIR/x86_64-pc-windows-msvc/release/$exe" $stage
+}
+Native windeployqt @('--release','--qmldir',"$Root/gui/qml","$stage/system-indexer-gui.exe")
+foreach ($file in @('system-indexer.exe','system-indexer-gui.exe','Qt6Core.dll','Qt6Qml.dll','platforms/qwindows.dll')) {
+    if (!(Test-Path "$stage/$file" -PathType Leaf)) { throw "Missing $file" }
+}
+Copy-Item README.md,CHANGELOG.md $stage
