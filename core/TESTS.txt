@@ -1,0 +1,3 @@
+Rust compiler unavailable. Windows API untested. Full legacy SQL check timed out.
+[('volumes',), ('entries',), ('errors',)]
+(1000,)

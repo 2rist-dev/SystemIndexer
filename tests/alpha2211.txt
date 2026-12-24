@@ -1,0 +1,3 @@
+old 1.368 ms/page
+new 0.011 ms/page
+PASS path equivalence; SQL lookups 600 -> 2 per page (depth 3)

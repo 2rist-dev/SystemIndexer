@@ -1,0 +1,2 @@
+PASS: 20 SQL assertions, cached and recursive totals, sort/filter/pagination/map
+PASS: 3 SQL checks: empty folders, size candidates, pagination

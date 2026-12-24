@@ -1,0 +1,5 @@
+Full result ms 225.11
+Page ms 52.6
+PASS SQL paging
+PASS SQLite cancellation mechanism
+PASS backward buffer model

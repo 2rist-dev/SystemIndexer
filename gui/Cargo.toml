@@ -1,0 +1,13 @@
+[package]
+name = "system-indexer-gui"
+version = "0.6.0-alpha.2.13"
+edition = "2021"
+[dependencies]
+cxx = "1"
+cxx-qt = "0.7"
+cxx-qt-lib = { version = "0.7.3", features = ["qt_gui", "qt_qml"] }
+rusqlite = { version = "0.32", features = ["bundled", "hooks"] }
+serde_json = "1"
+[build-dependencies]
+cc = "1"
+cxx-qt-build = "0.7"

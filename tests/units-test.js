@@ -1,0 +1,2 @@
+function bytes(n){var u=["Байт","КБ","МБ","ГБ","ТБ","ПБ","ЭБ"],i=0;n=Number(n)||0;while(n>=1024&&i<u.length-1){n/=1024;i++}return n.toFixed(i?2:0)+" "+u[i]}
+const assert=require('node:assert/strict'); for(const [n,v] of [[0,'0 Байт'],[1,'1 Байт'],[1023,'1023 Байт'],[1024,'1.00 КБ'],[1048576,'1.00 МБ'],[1073741824,'1.00 ГБ'],[1099511627776,'1.00 ТБ'],[1125899906842624,'1.00 ПБ']]) assert.equal(bytes(n),v); console.log('8/8 PASS');

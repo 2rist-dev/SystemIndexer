@@ -1,0 +1,1 @@
+PASS idempotent index creation on synthetic database

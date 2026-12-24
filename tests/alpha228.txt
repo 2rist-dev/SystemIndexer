@@ -1,0 +1,3 @@
+PASS rollup 100000 files 0.303 s
+PASS cached directory lookup 0.033 ms
+PASS: 4000 sequential records, bounded buffer 1200

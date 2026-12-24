@@ -1,0 +1,1 @@
+PASS: independent SQL reads, map limit, cancellation, handler reset, closed database rename (Python/SQLite model, Linux)

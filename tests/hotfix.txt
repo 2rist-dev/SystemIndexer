@@ -1,0 +1,1 @@
+PASS: missing ListView closing brace restored; lexical delimiter balance. Qt compiler unavailable; Windows build not tested.

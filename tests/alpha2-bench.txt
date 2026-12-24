@@ -1,0 +1,2 @@
+Python SQLite proxy: batch=1, 100000 rows, 1.204s, 83052 rows/s
+Python SQLite proxy: batch=4096, 100000 rows, 0.179s, 559949 rows/s

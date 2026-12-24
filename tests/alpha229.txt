@@ -1,0 +1,2 @@
+PASS scoped glob and name; excludes sibling
+Rust/Qt build not tested

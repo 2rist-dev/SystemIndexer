@@ -1,0 +1,3 @@
+PASS: 4 SQL sort variants; full map 500 vs page 200; recursive totals
+PASS: existing Node treemap tests
+Rust and QML compilation unavailable
