@@ -1,0 +1,1 @@
+PASS: candidate selection and disk totals SQL; all existing autonomous Python and JS scripts passed. Rust unit tests added but not executed (toolchain unavailable). Windows GUI not compiled or tested.

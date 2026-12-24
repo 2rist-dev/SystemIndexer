@@ -1,5 +1,6 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod backend;
+mod duplicates;
 mod logger;
 use cxx_qt_lib::{QGuiApplication, QQmlApplicationEngine, QUrl};
 fn main(){
