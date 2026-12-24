@@ -6,6 +6,7 @@ foreach ($crate in @('core','gui')) {
     Native cargo @('build','--locked','--release','--target','x86_64-pc-windows-msvc','--manifest-path',"$crate/Cargo.toml")
 }
 $stage = Join-Path $Root 'build/portable'
+if (Test-Path "$stage/Data") { throw "Existing portable/Data must be backed up and moved before rebuilding; no files deleted." }
 if (Test-Path $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
 New-Item -ItemType Directory -Path $stage -Force | Out-Null
 foreach ($exe in @('system-indexer.exe','system-indexer-gui.exe')) {

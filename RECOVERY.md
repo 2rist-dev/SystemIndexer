@@ -1,0 +1,3 @@
+# R5 recovery source snapshot
+Extract over existing checkout (do not delete .git, Data, Cargo.lock or existing portable/Data). Close GUI first. Run Sync-Version.ps1 then Test.ps1 and Build.ps1. Existing lockfiles are retained; a fresh checkout without lockfiles generates them using Cargo. Release.ps1 is local and ignored. Do not publish over existing R5 tag. This is recovery, not incremental-scan R6. Windows build not verified here.
+If build/portable/Data exists, Build.ps1 refuses deletion. Back up both Data directories and select the correct index before moving anything. Build output uses project Data when launched from build/portable; standalone portable uses its own Data.

@@ -1,6 +1,13 @@
+param([string]$Version = "0.6.0-alpha.2.13-r5")
 . "$PSScriptRoot/scripts/Local.ps1"
 Set-Location $Root
-$version = '0.6.0-alpha.2.13-r5'
+if ($Version -notmatch '^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$') { throw 'Invalid version' }
+foreach ($crate in @('core','gui')) {
+    $manifest = Join-Path $Root "$crate/Cargo.toml"
+    $text = [IO.File]::ReadAllText($manifest)
+    $text = [regex]::Replace($text,'(?m)^version = "[^"]+"',('version = "'+$Version+'"'))
+    [IO.File]::WriteAllText($manifest,$text,(New-Object Text.UTF8Encoding($false)))
+}
 foreach ($crate in @('core','gui')) {
     $lock = Join-Path $Root "$crate/Cargo.lock"
     if (!(Test-Path $lock)) { Native cargo @('generate-lockfile','--manifest-path',"$crate/Cargo.toml"); continue }

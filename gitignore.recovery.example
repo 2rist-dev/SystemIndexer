@@ -1,0 +1,15 @@
+/Release.ps1
+/Release.local.ps1
+/Data/
+/build/
+/dist/
+**/target/
+*.sqlite*
+*.db
+*.log
+*.zip
+*.rar
+*.exe
+*.dll
+*.pdb
+.env

@@ -5,7 +5,7 @@ mod logger;
 use cxx_qt_lib::{QGuiApplication, QQmlApplicationEngine, QUrl};
 fn main(){
  std::env::set_var("QT_QUICK_CONTROLS_STYLE","Basic");
- let _=std::fs::create_dir_all(r"G:\SystemScaner\Data");
+ let _=backend::data_dir();
  logger::install();
  let mut app=QGuiApplication::new();
  let mut engine=QQmlApplicationEngine::new();

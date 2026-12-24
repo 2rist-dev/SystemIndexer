@@ -26,8 +26,9 @@ function Setup-Qt([string]$QtDir) {
     $vs = Native $vswhere @('-latest','-products','*','-requires','Microsoft.VisualStudio.Component.VC.Tools.x86.x64','-property','installationPath')
     if (!$vs) { throw 'MSVC x64 tools missing' }
     $bat = Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat'
-    $lines = & cmd.exe /d /s /c "`"`"$bat`" >nul && set`""
-    if ($LASTEXITCODE -ne 0) { throw 'vcvars64 failed' }
+    $env:SI_VCVARS = $bat
+    try { $lines = & cmd.exe /d /c 'call "%SI_VCVARS%" >nul && set'; $exit = $LASTEXITCODE } finally { Remove-Item Env:SI_VCVARS -ErrorAction SilentlyContinue }
+    if ($exit -ne 0) { throw 'vcvars64 failed' }
     foreach ($line in $lines) { if ($line -match '^([^=]+)=(.*)$') { [Environment]::SetEnvironmentVariable($Matches[1],$Matches[2],'Process') } }
     $cargo = Find-Tool cargo @("$env:USERPROFILE\.cargo\bin\cargo.exe")
     $env:Path = "$(Split-Path $cargo);$env:Path"

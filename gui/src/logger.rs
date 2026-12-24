@@ -2,10 +2,7 @@ use std::{io::Write, path::PathBuf, sync::Mutex};
 static LOG: Mutex<()> = Mutex::new(());
 const MAX: u64 = 5 * 1024 * 1024;
 fn directory() -> std::io::Result<PathBuf> {
-    let exe = std::env::current_exe()?;
-    let parent = exe.parent().unwrap_or(std::path::Path::new("."));
-    let root = if parent.file_name().and_then(|x| x.to_str()) == Some("dist") { parent.parent().unwrap_or(parent) } else { parent };
-    let dir = root.join("Data").join("logs");
+    let dir = crate::backend::data_dir()?.join("logs");
     std::fs::create_dir_all(&dir)?;
     Ok(dir)
 }

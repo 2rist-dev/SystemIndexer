@@ -10,9 +10,15 @@ mod ffi {
         #[qinvokable] fn control(self: Pin<&mut Backend>, action: QString) -> QString;
         #[qinvokable] fn progress(self: Pin<&mut Backend>) -> QString;
         #[qinvokable] fn log(self: Pin<&mut Backend>, message: QString);
-        #[qinvokable] fn open_native(self: Pin<&mut Backend>, path: QString, directory: bool) -> QString;
-        #[qinvokable] fn cancel_read(self: Pin<&mut Backend>);
-        #[qinvokable] fn export_rows(self: Pin<&mut Backend>, payload: QString, path: QString) -> QString;
+        #[qinvokable]
+        #[cxx_name = "openNative"]
+        fn open_native(self: Pin<&mut Backend>, path: QString, directory: bool) -> QString;
+        #[qinvokable]
+        #[cxx_name = "cancelRead"]
+        fn cancel_read(self: Pin<&mut Backend>);
+        #[qinvokable]
+        #[cxx_name = "exportRows"]
+        fn export_rows(self: Pin<&mut Backend>, payload: QString, path: QString) -> QString;
         #[qinvokable] fn poll(self: Pin<&mut Backend>) -> QString;
     }
 }
@@ -46,7 +52,7 @@ impl ffi::Backend {
     }
     fn poll(mut self:Pin<&mut Self>)->cxx_qt_lib::QString { use cxx_qt::CxxQtType; let expired={let r=self.as_ref();let state=r.rust();!state.scanning && state.receiver.is_some() && state.started.map_or(false,|t|t.elapsed().as_secs()>45)}; if expired {if let Some(flag)=self.as_mut().rust_mut().cancel.take(){flag.store(true,std::sync::atomic::Ordering::Relaxed);}self.as_mut().rust_mut().receiver=None;return cxx_qt_lib::QString::from("{\"error\":\"Превышено время ожидания (45 с)\"}");} let result=self.as_ref().rust().receiver.as_ref().map(|r|r.try_recv()); match result {Some(Ok(s))=>{self.as_mut().rust_mut().receiver=None; self.as_mut().rust_mut().control_dir=None; self.as_mut().rust_mut().scanning=false; cxx_qt_lib::QString::from(s.as_str())},Some(Err(std::sync::mpsc::TryRecvError::Disconnected))=>{self.as_mut().rust_mut().receiver=None;cxx_qt_lib::QString::from("{\"error\":\"Рабочий поток завершился\"}")},_=>cxx_qt_lib::QString::default()} }
 }
-fn data_dir()->std::io::Result<std::path::PathBuf>{let exe=std::env::current_exe()?;let parent=exe.parent().unwrap();let root=if parent.file_name().and_then(|x|x.to_str())==Some("dist"){parent.parent().unwrap_or(parent)}else{parent};let dir=root.join("Data");std::fs::create_dir_all(&dir)?;Ok(dir)}
+pub(crate) fn data_dir()->std::io::Result<std::path::PathBuf>{let exe=std::env::current_exe()?;let parent=exe.parent().unwrap();let root=if parent.file_name().and_then(|x|x.to_str())==Some("portable") && parent.parent().and_then(|p|p.file_name()).and_then(|x|x.to_str())==Some("build"){parent.parent().and_then(|p|p.parent()).unwrap_or(parent)}else if parent.file_name().and_then(|x|x.to_str())==Some("dist"){parent.parent().unwrap_or(parent)}else{parent};let dir=root.join("Data");std::fs::create_dir_all(&dir)?;Ok(dir)}
 type Cancel = std::sync::Arc<std::sync::atomic::AtomicBool>;
  type Job = Box<dyn FnOnce() + Send + 'static>;
  static DB_GATE: std::sync::RwLock<()> = std::sync::RwLock::new(());
