@@ -1,0 +1,2 @@
+# CI/CD
+Push to main/develop or open a PR to run Windows tests and build. A v* tag additionally publishes a release after successful packaging. Existing releases receive updated assets on rerun. Qt 6.8.3 MSVC x64 is the initial CI baseline, not the local 6.12.1 installation. No personal SQLite database is required. The legacy check_v05.py/check_v06.py require an external database and are excluded. GitHub's built-in token is used for releases; no PAT or local GitHub CLI required. The Windows build and deployment must be verified on the first Actions run.
