@@ -1,137 +1,518 @@
-//! Safe, read-only Cleaner analysis over indexed metadata.
-//! The beta1 implementation only reports candidates. It never deletes files.
-use crate::{search::Paths, R};
+//! Metadata-only analysis, shared by the GUI and MCP. A match is a reason to
+//! review a file, never permission to move it. Mutations live in a separate module.
+use crate::{
+    monitor, paths,
+    scan::{Control, Stats},
+    search, R,
+};
 use rusqlite::Connection;
 use serde_json::{json, Value};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::{
+    cmp::Reverse,
+    collections::{BinaryHeap, HashMap, HashSet},
+    path::{Path, PathBuf},
+    time::Instant,
+};
 
-#[derive(Clone, Copy)]
-struct Rule {
-    id: &'static str,
-    label: &'static str,
-    risk: &'static str,
-    description: &'static str,
+mod actions;
+#[cfg(windows)]
+mod windows;
+pub(crate) use actions::rules_revision;
+pub use actions::{dispatch, vault_root};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(usize)]
+enum Rule {
+    Temp,
+    Browser,
+    Dumps,
+    Logs,
+    Build,
+    Downloads,
+    Large,
+    Installers,
+    Bin,
+    Empty,
+    Duplicate,
 }
-
-const RULES: &[Rule] = &[
-    Rule { id: "temp", label: "Временные файлы", risk: "low", description: "Файлы в каталогах Temp и временных каталогах приложений" },
-    Rule { id: "browser_cache", label: "Кэш браузеров", risk: "low", description: "Cache, Code Cache, GPUCache, Dawn и похожие кэши" },
-    Rule { id: "crash_dumps", label: "Отчёты о сбоях", risk: "low", description: "Crashpad, Crash Reports, dump и dmp-файлы" },
-    Rule { id: "logs", label: "Старые журналы", risk: "low", description: "Логи старше заданного срока" },
-    Rule { id: "build_cache", label: "Кэш сборки", risk: "medium", description: "target, node_modules/.cache, .gradle и каталоги сборки" },
-    Rule { id: "downloads_old", label: "Старые загрузки", risk: "medium", description: "Файлы в Downloads старше заданного срока" },
-    Rule { id: "large_old", label: "Большие старые файлы", risk: "medium", description: "Файлы больше заданного размера без недавнего изменения" },
+use Rule::*;
+const RULES: &[(Rule, &str, &str, &str)] = &[
+    (Temp, "temp", "Временные файлы", "Файлы в папках Temp и tmp"),
+    (
+        Browser,
+        "browser_cache",
+        "Кэши приложений",
+        "Кэши браузеров и графических приложений",
+    ),
+    (
+        Dumps,
+        "crash_dumps",
+        "Отчёты о сбоях",
+        "Дампы и данные аварийного завершения",
+    ),
+    (Logs, "logs", "Журналы", "Файлы журналов и каталоги Logs"),
+    (
+        Build,
+        "build_cache",
+        "Сборки и зависимости",
+        "Артефакты сборки, target, .gradle и node_modules/.cache",
+    ),
+    (
+        Downloads,
+        "downloads_old",
+        "Загрузки",
+        "Файлы из папки загрузок. Проверьте, есть ли другая копия",
+    ),
+    (
+        Large,
+        "large_old",
+        "Крупные файлы",
+        "Размер превышает порог крупных файлов. Проверьте назначение",
+    ),
+    (
+        Installers,
+        "installers",
+        "Установщики",
+        "Пакеты установки в каталоге загрузок",
+    ),
+    (
+        Bin,
+        "recycle_bin",
+        "Корзина Windows",
+        "Файлы в корзине. Управляйте ими через проводник Windows",
+    ),
+    (
+        Empty,
+        "empty_dirs",
+        "Пустые папки",
+        "В индексе нет дочерних объектов. Возможны исключения и ограничения доступа",
+    ),
+    (
+        Duplicate,
+        "duplicates",
+        "Возможные дубликаты",
+        "Размер совпадает. Сравните содержимое в разделе «Дубликаты»",
+    ),
 ];
-
+impl Rule {
+    fn id(self) -> &'static str {
+        RULES[self as usize].1
+    }
+    fn label(self) -> &'static str {
+        RULES[self as usize].2
+    }
+    fn reason(self) -> &'static str {
+        RULES[self as usize].3
+    }
+    fn parse(s: &str) -> R<Self> {
+        RULES
+            .iter()
+            .find(|r| r.1 == s)
+            .map(|r| r.0)
+            .ok_or_else(|| "Неизвестная категория Cleaner".into())
+    }
+}
 pub fn rules() -> Value {
-    json!({"rules": RULES.iter().map(|r| json!({
-        "id": r.id, "label": r.label, "risk": r.risk, "description": r.description,
-        "default_action": if r.risk == "low" { "quarantine" } else { "preview" }
-    })).collect::<Vec<_>>(),
-    "actions":["analyze","preview","quarantine"],
-    "deletion_enabled":false,
-    "note":"beta1 только анализирует индекс. Файлы не изменяются."})
+    json!({"rules":RULES.iter().map(|(r,id,label,description)|json!({
+        "id":id,"label":label,"description":description,"risk":"review",
+        "default_action":"preview","supports_quarantine":matches!(r,Temp|Browser|Dumps)
+    })).collect::<Vec<_>>(),"deletion_enabled":false,"actions":["analyze","preview","quarantine","restore","exclude","purge_quarantine"],
+    "note":"Анализ читает метаданные. Карантин доступен только для проверенных файлов в профиле пользователя, он не освобождает место. Очистка карантина требует отдельного подтверждения."})
+}
+pub(crate) fn categories() -> Value {
+    json!(RULES.iter().map(|x| x.1).collect::<Vec<_>>())
 }
 
-fn normalized(path: &str) -> String {
-    path.replace('/', "\\").to_lowercase()
+fn component(dir: &str, name: &str) -> bool {
+    dir.split(['\\', '/']).any(|s| s == name)
 }
-fn has_component(path: &str, component: &str) -> bool {
-    let p = format!("\\{}\\", component.to_lowercase());
-    let n = format!("\\{}\\", path.trim_matches('\\'));
-    n.contains(&p) || n.ends_with(&format!("\\{}", component.to_lowercase()))
-}
-fn classify(path: &str, name: &str, mtime: Option<i64>, bytes: i64, now: i64, older: i64, min_bytes: i64) -> Option<&'static Rule> {
-    let p = normalized(path);
-    let name_l = name.to_lowercase();
-    if p.contains("\\appdata\\local\\temp\\") || p.contains("\\windows\\temp\\") || has_component(&p, "temp") || p.contains("\\tmp\\") {
-        return Some(&RULES[0]);
+fn context(p: &str) -> Option<Rule> {
+    if component(p, "$recycle.bin") {
+        return Some(Bin);
     }
-    if ["\\cache\\", "\\code cache\\", "\\gpucache\\", "\\dawn\\", "\\grshadercache\\", "\\component_crx_cache\\", "\\extensions_crx_cache\\"]
-        .iter().any(|x| p.contains(x)) {
-        return Some(&RULES[1]);
+    if component(p, "crashdumps") || component(p, "crashpad") || component(p, "crash reports") {
+        return Some(Dumps);
     }
-    if p.contains("\\crashpad\\") || p.contains("\\crash reports\\") || name_l.ends_with(".dmp") || name_l.ends_with(".mdmp") {
-        return Some(&RULES[2]);
+    if p.split(['\\', '/']).any(|s| {
+        matches!(
+            s,
+            "cache"
+                | "cache_data"
+                | "code cache"
+                | "gpucache"
+                | "dawncache"
+                | "grshadercache"
+                | "cache2"
+                | "component_crx_cache"
+                | "extensions_crx_cache"
+        )
+    }) {
+        return Some(Browser);
     }
-    if (name_l.ends_with(".log") || p.contains("\\logs\\")) && mtime.is_some_and(|t| now.saturating_sub(t) >= older) {
-        return Some(&RULES[3]);
+    if component(p, "target")
+        || component(p, "build")
+        || p.contains(r"\node_modules\.cache")
+        || p.contains(r"\.gradle\caches")
+    {
+        return Some(Build);
     }
-    if p.contains("\\target\\") || p.contains("\\node_modules\\.cache\\") || p.contains("\\.gradle\\caches\\") || p.contains("\\build\\") {
-        return Some(&RULES[4]);
+    if component(p, "logs") {
+        return Some(Logs);
     }
-    if (p.contains("\\downloads\\") || p.contains("\\загрузки\\")) && mtime.is_some_and(|t| now.saturating_sub(t) >= older) {
-        return Some(&RULES[5]);
+    if component(p, "downloads") || component(p, "загрузки") {
+        return Some(Downloads);
     }
-    if bytes >= min_bytes && mtime.is_some_and(|t| now.saturating_sub(t) >= older) {
-        return Some(&RULES[6]);
+    if component(p, "temp") || component(p, "tmp") {
+        return Some(Temp);
     }
     None
 }
-
-pub fn scan(c: &Connection, args: &Value) -> R<Value> {
-    let older_days = args["older_than_days"].as_i64().unwrap_or(30).clamp(1, 3650);
-    let older = older_days.saturating_mul(86_400);
-    let min_bytes = args["min_bytes"].as_i64().unwrap_or(100 * 1024 * 1024).max(0);
-    let limit = args["limit"].as_u64().unwrap_or(200).clamp(1, 5000) as usize;
-    let offset = args["offset"].as_u64().unwrap_or(0) as usize;
-    let category = args["category"].as_str();
-    if category.is_some_and(|x| !RULES.iter().any(|r| r.id == x)) {
-        return Err("Неизвестная категория Cleaner".into());
+fn classify(parent: Option<Rule>, name: &str, bytes: i64, threshold: i64) -> Option<Rule> {
+    if parent == Some(Bin) {
+        return parent;
     }
-    let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64;
-    let mut q = c.prepare("SELECT id,parent,name,bytes,mtime,volume FROM entries WHERE kind=0 ORDER BY bytes DESC,id DESC LIMIT ? OFFSET ?")?;
-    let mut rows = q.query(rusqlite::params![(limit+offset+1).saturating_mul(40) as i64, 0i64])?;
-    let mut paths = Paths::default();
-    let mut out = Vec::new();
-    let mut matched = 0usize;
-    while let Some(r) = rows.next()? {
-        let id: i64 = r.get(0)?;
-        let name: String = r.get(2)?;
-        let bytes: i64 = r.get(3)?;
-        let mtime: Option<i64> = r.get(4)?;
-        let path = paths.path(c, id)?;
-        let Some(rule) = classify(&path, &name, mtime, bytes, now, older, min_bytes) else { continue };
-        if category.is_some_and(|x| x != rule.id) { continue }
-        if matched < offset { matched += 1; continue }
-        out.push(json!({
-            "id":id,"path":path,"name":name,"bytes":bytes.max(0),"mtime":mtime,
-            "volume":r.get::<_,i64>(5)?,"category":rule.id,"label":rule.label,
-            "risk":rule.risk,"reason":rule.description,"action":"preview"
-        }));
-        if out.len() > limit { break }
+    let ext = name.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
+    if ext.eq_ignore_ascii_case("dmp") || ext.eq_ignore_ascii_case("mdmp") {
+        return Some(Dumps);
     }
-    let more = out.len() > limit;
-    if more { out.truncate(limit); }
-    let total_bytes: i64 = out.iter().map(|r| r["bytes"].as_i64().unwrap_or(0)).sum();
-    Ok(json!({"rows":out,"count":out.len(),"bytes":total_bytes,"offset":offset,"older_than_days":older_days,
-        "min_bytes":min_bytes,"has_more":more,"deletion_enabled":false,
-        "summary":format!("Найдено кандидатов: {} · потенциально: {} байт",out.len(),total_bytes)}))
+    if ext.eq_ignore_ascii_case("log") {
+        return Some(Logs);
+    }
+    if parent == Some(Downloads)
+        && ["msi", "msix", "msu", "appx", "exe", "cab"]
+            .iter()
+            .any(|e| ext.eq_ignore_ascii_case(e))
+    {
+        return Some(Installers);
+    }
+    parent.or_else(|| (bytes >= threshold).then_some(Large))
 }
 
-pub fn preview(c: &Connection, args: &Value) -> R<Value> {
-    let ids = args["ids"].as_array().ok_or("Укажите ids")?;
-    if ids.len() > 200 { return Err("Не более 200 объектов за один предпросмотр".into()); }
-    let mut out = Vec::new();
-    let mut total = 0i64;
-    for id in ids {
-        let id = id.as_i64().filter(|v| *v > 0).ok_or("Некорректный id")?;
-        let row = crate::search::entry(c, id)?;
-        let bytes = row["bytes"].as_i64().unwrap_or_default().max(0);
-        total = total.saturating_add(bytes);
-        out.push(row);
+#[derive(Default, Clone, Copy)]
+struct Folder {
+    rule: Option<Rule>,
+    allowed: bool,
+    contains_exclusions: bool,
+    nonempty: bool,
+}
+/// Resolve from the directory graph in memory. Per-file work never needs to
+/// issue queries for parents, even when the index has millions of rows.
+fn folders(
+    c: &Connection,
+    scope: Option<&str>,
+    excluded: &[String],
+    ctl: &Control,
+) -> R<HashMap<i64, Folder>> {
+    let mut tree = HashMap::<i64, (Option<i64>, String)>::new();
+    let mut stmt = c.prepare("SELECT id,parent,name FROM entries NOT INDEXED WHERE kind=1")?;
+    let mut rs = stmt.query([])?;
+    while let Some(r) = rs.next()? {
+        tree.insert(r.get(0)?, (r.get(1)?, r.get(2)?));
     }
-    Ok(json!({"rows":out,"count":out.len(),"bytes":total,"action":"preview","deletion_enabled":false}))
+    let mut folders = HashMap::with_capacity(tree.len());
+    let mut components = Vec::with_capacity(16);
+    let mut key = String::new();
+    for &id in tree.keys() {
+        if folders.len() % 2048 == 0 {
+            ctl.checkpoint()?
+        }
+        let mut next = Some(id);
+        components.clear();
+        while let Some(i) = next {
+            let (parent, part) = tree.get(&i).ok_or("Неполное дерево каталогов")?;
+            if components.len() > 4096 {
+                return Err("Цикл в пути Cleaner".into());
+            }
+            components.push(part.as_str());
+            next = *parent;
+        }
+        key.clear();
+        for s in components.iter().rev() {
+            if !key.is_empty() && !key.ends_with(['\\', '/']) {
+                key.push(std::path::MAIN_SEPARATOR)
+            }
+            key.push_str(s);
+        }
+        let key = paths::key(&key);
+        let allowed = scope.is_none_or(|s| paths::inside(&key, s))
+            && !excluded.iter().any(|s| paths::inside(&key, s));
+        let contains_exclusions = allowed
+            && excluded
+                .iter()
+                .any(|s| paths::inside(s, &key) && Path::new(s).parent() == Some(Path::new(&key)));
+        folders.insert(
+            id,
+            Folder {
+                rule: allowed.then(|| context(&key)).flatten(),
+                allowed,
+                contains_exclusions,
+                nonempty: false,
+            },
+        );
+    }
+    Ok(folders)
+}
+
+type SortKey = (i64, Reverse<i64>, usize);
+struct Output {
+    page: BinaryHeap<Reverse<SortKey>>,
+    keep: usize,
+    groups: [(u64, i64); RULES.len()],
+    total: u64,
+    bytes: i64,
+}
+impl Output {
+    fn add(&mut self, rule: Rule, id: i64, bytes: i64) {
+        let g = &mut self.groups[rule as usize];
+        g.0 += 1;
+        g.1 = g.1.saturating_add(bytes);
+        self.total += 1;
+        self.bytes = self.bytes.saturating_add(bytes);
+        let k = (bytes, Reverse(id), rule as usize);
+        if self.page.len() < self.keep {
+            self.page.push(Reverse(k))
+        } else if self.page.peek().is_some_and(|x| x.0 < k) {
+            *self.page.peek_mut().unwrap() = Reverse(k);
+        }
+    }
+}
+
+pub fn scan(c: &Connection, args: &Value) -> R<Value> {
+    scan_with(c, args, &Control::default())
+}
+
+pub(crate) fn scan_with(c: &Connection, args: &Value, ctl: &Control) -> R<Value> {
+    let start = Instant::now();
+    let db = c.path().filter(|s| !s.is_empty()).map(PathBuf::from);
+    let mut excluded = actions::excluded(db.as_deref())?;
+    if let Some(v) = vault_root() {
+        excluded.push(paths::key(&v.to_string_lossy()))
+    }
+    let mut stats = Stats {
+        phase: "cleaner_folders".into(),
+        ..Stats::default()
+    };
+    ctl.report(&mut stats, start);
+    let rule = args["category"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(Rule::parse)
+        .transpose()?;
+    let days = args["older_than_days"]
+        .as_i64()
+        .unwrap_or(30)
+        .clamp(0, 3650);
+    let before = monitor::now() as i64 - days * 86400;
+    let min = args["min_bytes"]
+        .as_i64()
+        .unwrap_or(if rule == Some(Duplicate) { 1048576 } else { 0 })
+        .max(0);
+    let large = args["large_bytes"]
+        .as_i64()
+        .unwrap_or(100 * 1024 * 1024)
+        .max(1);
+    let offset = args["offset"].as_u64().unwrap_or_default().min(5_000_000) as usize;
+    let limit = args["limit"].as_u64().unwrap_or(30).clamp(1, 1000) as usize;
+    let under = args["under"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            let row = search::entry(c, search::resolve(c, s)?)?;
+            if row["kind"] != 1 {
+                return Err("Укажите корневую папку".into());
+            }
+            Ok::<_, Box<dyn std::error::Error>>(paths::key(
+                row["path"].as_str().unwrap_or_default(),
+            ))
+        })
+        .transpose()?;
+    let mut folders = folders(c, under.as_deref(), &excluded, ctl)?;
+    stats.phase = "cleaner_entries".into();
+    stats.dirs = folders.len() as u64;
+    ctl.report(&mut stats, start);
+    let mut result = Output {
+        keep: offset + limit,
+        page: BinaryHeap::new(),
+        groups: [(0, 0); RULES.len()],
+        total: 0,
+        bytes: 0,
+    };
+    let mut same_size = HashMap::<i64, i64>::new();
+    let profile = actions::Profile::new();
+    let candidates_only = args["quarantine_only"] == true;
+    if candidates_only && matches!(rule, Some(Empty | Duplicate)) {
+        return Err("Для этой категории доступен только анализ".into());
+    }
+    let mut empty = Vec::new();
+    let mut stmt=c.prepare("SELECT id,parent,name,kind,bytes,mtime,file_id FROM entries NOT INDEXED WHERE parent IS NOT NULL")?;
+    let mut rs = stmt.query([])?;
+    let mut paths = search::Paths::default();
+    // Ordinary files never enter this set. On large drives a set of every
+    // file identity would cost hundreds of MiB even for a one-row page.
+    let mut aliases = HashSet::<String>::new();
+    if rule == Some(Duplicate) {
+        let mut query=c.prepare("SELECT file_id FROM entries WHERE file_id IS NOT NULL AND file_id<>'' AND kind=0 GROUP BY volume,file_id HAVING count(*)>1")?;
+        for alias in query.query_map([], |r| r.get(0))? {
+            aliases.insert(alias?);
+        }
+    }
+    let mut alias_ids = HashSet::<String>::new();
+    while let Some(row) = rs.next()? {
+        stats.visited += 1;
+        if stats.visited.is_multiple_of(16384) {
+            ctl.checkpoint()?;
+            stats.bytes = result.bytes as u64;
+            ctl.report(&mut stats, start)
+        }
+        let id: i64 = row.get(0)?;
+        let parent: i64 = row.get(1)?;
+        let dir = folders
+            .get_mut(&parent)
+            .ok_or("Неверная родительская папка")?;
+        dir.nonempty = true;
+        let kind: i64 = row.get(3)?;
+        let size = row.get::<_, i64>(4)?.max(0);
+        if kind == 0 {
+            stats.files += 1
+        }
+        if kind == 2
+            || size < min
+            || (days > 0 && row.get::<_, Option<i64>>(5)?.is_none_or(|t| t > before))
+        {
+            continue;
+        }
+        if kind == 1 {
+            if !candidates_only
+                && matches!(rule, None | Some(Empty))
+                && folders.get(&id).is_some_and(|d| d.allowed)
+            {
+                empty.push(id)
+            }
+            continue;
+        }
+        if !dir.allowed || kind != 0 || rule == Some(Empty) {
+            continue;
+        }
+        if dir.contains_exclusions {
+            let key = paths::key(&paths.path(c, id)?);
+            if excluded.iter().any(|s| paths::inside(&key, s)) {
+                continue;
+            }
+        }
+        if rule == Some(Duplicate) {
+            if size == 0 {
+                continue;
+            }
+            let fid = row.get::<_, Option<String>>(6)?.filter(|s| !s.is_empty());
+            // Collapse hard links. Only count distinct indexed file identities.
+            if let Some(ref f) = fid {
+                if aliases.contains(f) && !alias_ids.insert(f.clone()) {
+                    continue;
+                }
+            }
+            match same_size.entry(size) {
+                std::collections::hash_map::Entry::Vacant(v) => {
+                    v.insert(id);
+                }
+                std::collections::hash_map::Entry::Occupied(mut o) => {
+                    let first = o.get_mut();
+                    if *first != 0 {
+                        result.add(Duplicate, *first, size);
+                        *first = 0;
+                    }
+                    result.add(Duplicate, id, size);
+                }
+            }
+            continue;
+        }
+        let matched = if rule == Some(Large) {
+            (size >= large).then_some(Large)
+        } else {
+            classify(dir.rule, row.get_ref(2)?.as_str()?, size, large)
+        };
+        if let Some(r) = matched.filter(|r| rule.is_none_or(|want| want == *r)) {
+            if candidates_only {
+                if !matches!(r, Temp | Dumps | Browser) {
+                    continue;
+                }
+                let Some(profile) = &profile else { continue };
+                if !profile.matches_path(&paths.path(c, id)?, row.get_ref(2)?.as_str()?, r) {
+                    continue;
+                }
+                let item = search::entry(c, id)?;
+                if profile.scope(&item).ok() != Some(r) {
+                    continue;
+                }
+            }
+            result.add(r, id, size)
+        }
+    }
+    for id in empty {
+        if !folders[&id].nonempty {
+            result.add(Empty, id, 0)
+        }
+    }
+    drop(folders);
+    let mut out = Vec::new();
+    for Reverse((_, Reverse(id), n)) in result.page.into_sorted_vec().into_iter().skip(offset) {
+        let mut row = search::entry(c, id)?;
+        let r = RULES[n].0;
+        if r == Empty {
+            row["bytes"] = json!(0);
+        }
+        describe(&mut row, Some(r), profile.as_ref());
+        out.push(row)
+    }
+    let groups=RULES.iter().zip(result.groups).map(|((_,id,label,_),(count,bytes))|json!({"category":id,"label":label,"count":count,"bytes":bytes})).collect::<Vec<_>>();
+    let more = result.total > offset as u64 + out.len() as u64;
+    stats.bytes = result.bytes as u64;
+    ctl.report(&mut stats, start);
+    Ok(
+        json!({"rows":out,"count":out.len(),"total_count":result.total,"bytes":result.bytes,"total_bytes":result.bytes,"offset":offset,"older_than_days":days,
+        "min_bytes":min,"large_bytes":large,"has_more":more,"groups":groups,"generation":search::generation(c)?,"visited":stats.visited,
+        "deletion_enabled":false,"quarantine_only":candidates_only,"duplicates_on_demand":true,"summary":format!("Для проверки · {} объектов, {} байт",result.total,result.bytes)}),
+    )
+}
+
+fn describe(row: &mut Value, rule: Option<Rule>, profile: Option<&actions::Profile>) {
+    let eligible = profile
+        .and_then(|p| p.scope(row).ok())
+        .is_some_and(|r| Some(r) == rule);
+    let risk = if eligible {
+        "low"
+    } else if matches!(
+        rule,
+        Some(Logs | Build | Installers | Browser | Temp | Dumps)
+    ) {
+        "medium"
+    } else {
+        "high"
+    };
+    row["category"] = json!(rule.map(Rule::id).unwrap_or("other"));
+    row["label"] = json!(rule.map(Rule::label).unwrap_or("Другие файлы"));
+    row["reason"] = json!(rule.map(Rule::reason).unwrap_or("Нет подходящего правила"));
+    row["risk"] = json!(risk);
+    row["action"] = json!(if eligible { "check" } else { "review" });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
-    fn classify_safe_categories() {
-        assert_eq!(classify(r"C:\Users\A\AppData\Local\Temp\x.tmp", "x.tmp", Some(0), 1, 100, 1, 10).unwrap().id, "temp");
-        assert_eq!(classify(r"C:\Users\A\AppData\Local\Google\Chrome\Cache\x", "x", Some(0), 1, 100, 1, 10).unwrap().id, "browser_cache");
-        assert_eq!(classify(r"C:\Users\A\dump.dmp", "dump.dmp", Some(0), 1, 100, 1, 10).unwrap().id, "crash_dumps");
-        assert!(classify(r"C:\Users\A\Documents\notes.txt", "notes.txt", Some(99), 1, 100, 30, 10).is_none());
+    fn categories_and_priority() {
+        assert_eq!(
+            classify(context(r"c:\temp\build\logs"), "x.log", 10, 1),
+            Some(Logs)
+        );
+        assert_eq!(
+            classify(context(r"c:\downloads"), "setup.MSI", 100, 1),
+            Some(Installers)
+        );
+        assert_eq!(context(r"c:\not-temp\template"), None);
+        assert_eq!(classify(context(r"c:\work"), "x", 11, 10), Some(Large));
+        assert_eq!(classify(context(r"c:\work"), "x", 9, 10), None);
+        for (i, (r, ..)) in RULES.iter().enumerate() {
+            assert_eq!(*r as usize, i)
+        }
     }
 }

@@ -53,13 +53,13 @@ pub fn tools(full: bool) -> Vec<Value> {
             json!({"after_seq":number,"limit":limit,"offset":offset}),&[],false,false),
         tool("database_schema","Inspect SQLite tables, indexes, views and triggers. Set table for one object and its indexes.",
             json!({"table":text}),&[],false,false),
-        tool("cleaner_rules","List Cleaner categories, scope and protections.",
-            json!({}),&[],false,false),
+        tool("cleaner_rules","List Cleaner categories, scope and protections. Page exclusion paths with offset and limit.",
+            json!({"limit":limit,"offset":offset}),&[],false,false),
         tool("cleaner_scan","Analyze indexed metadata for temporary files, caches, logs, crash dumps, build caches, old downloads and large old files. No files are changed.",
-            json!({"category":{"type":"string","enum":["temp","browser_cache","crash_dumps","logs","build_cache","downloads_old","large_old"]},
-                "older_than_days":{"type":"integer","minimum":1,"maximum":3650,"default":30},
-                "min_bytes":{"type":"integer","minimum":0,"default":104857600},"limit":limit,"offset":offset}),&[],false,false),
-        tool("cleaner_preview","Preview indexed files selected by id before a future Cleaner action. No files are changed.",
+            json!({"category":{"type":"string","enum":crate::cleaner::categories(),"description":"Omit for non-overlapping groups. duplicates is an explicit separate size-only report."},
+                "under":path,"quarantine_only":{"type":"boolean","description":"Only potential low-risk matches. Verify live files with cleaner_preview first."},"older_than_days":{"type":"integer","minimum":0,"maximum":3650,"default":30},
+                "min_bytes":number,"large_bytes":{"type":"integer","minimum":1,"default":104857600},"limit":limit,"offset":offset}),&[],false,false),
+        tool("cleaner_preview","Preview selected entries by ID. Full access verifies fingerprints of eligible files only. Return preview_token for the exact selection. No files are changed.",
             json!({"ids":{"type":"array","minItems":1,"maxItems":200,"items":{"type":"integer","minimum":1}}}),&["ids"],false,false),
         tool("diagnostics_report","Return SQLite size, WAL state, schema, counts, errors, volume coverage and maintenance hints.",
             json!({"deep":{"type":"boolean","description":"Full integrity check and FTS byte count. Use start_job on large indexes."}}),&[],false,false),
@@ -112,8 +112,38 @@ pub fn tools(full: bool) -> Vec<Value> {
         false,
     ));
     list.push(tool("check_catalog","Check integrity of the index, catalog and volume snapshots. Prefer start_job for large data.",json!({}),&[],false,false));
-    let mut operations = vec!["diagnostics_report", "cleaner_scan", "check_catalog"];
+    let mut operations = vec![
+        "diagnostics_report",
+        "cleaner_scan",
+        "cleaner_preview",
+        "check_catalog",
+    ];
     if full {
+        let ids = json!({"type":"array","minItems":1,"maxItems":200,"items":id});
+        let op = json!({"type":"string","minLength":49,"maxLength":49});
+        list.push(tool("cleaner_history","List operations or read one operation_id with its individual entry IDs and recovery state.",json!({"operation_id":op,"limit":limit,"offset":offset}),&[],false,false));
+        for (name,description,verb) in [
+            ("cleaner_apply","Move eligible files to same-volume quarantine. No free space yet. Use cleaner_preview on the same ids. Require user approval.","quarantine"),
+            ("cleaner_restore","Restore selected IDs from one quarantine operation. No overwrite. First call dry_run to verify the destination and obtain a preview_token.","restore"),
+            ("cleaner_purge","Permanently remove selected files from quarantine only. Irreversible. First call dry_run. Requires separate explicit user approval.","purge_quarantine"),
+            ("cleaner_exclude","Exclude indexed IDs from Cleaner, or set remove=true with paths from cleaner_rules to include them again. First call dry_run.","exclude")
+        ]{
+            let mut fields=json!({"ids":ids,"preview_token":{"type":"string","minLength":64,"maxLength":64},
+                "dry_run":{"type":"boolean","default":true,"description":"Set false only with matching confirmation, token and explicit approval for these items."},
+                "confirm":{"type":"string","enum":[verb]}});
+            let mut required=vec!["ids"];
+            if matches!(name,"cleaner_restore"|"cleaner_purge"){
+                fields["operation_id"]=op.clone();
+                required.push("operation_id");
+            }else if name=="cleaner_exclude"{
+                required.clear();
+                fields["remove"]=json!({"type":"boolean"});
+                fields["paths"]=json!({"type":"array","minItems":1,"maxItems":200,"items":path});
+                fields["confirm"]["enum"]=json!(["exclude","include"]);
+            }
+            list.push(tool(name,description,fields,&required,true,true));
+            operations.push(name);
+        }
         operations.extend([
             "refresh_index",
             "maintain_database",
@@ -247,16 +277,19 @@ fn send_response(response: &Value) -> R<()> {
     Ok(())
 }
 
+type Subscription = Option<(String, bool, crossbeam_channel::Sender<()>)>;
 struct Subscriptions {
-    tx: crossbeam_channel::Sender<Option<(String, bool)>>,
+    tx: crossbeam_channel::Sender<Subscription>,
     worker: Option<std::thread::JoinHandle<()>>,
 }
 impl Subscriptions {
     fn new(path: PathBuf) -> Self {
-        let (tx, rx) = crossbeam_channel::unbounded::<Option<(String, bool)>>();
+        let (tx, rx) = crossbeam_channel::unbounded::<Subscription>();
         let worker = std::thread::spawn(move || {
             let mut urls = std::collections::BTreeSet::new();
             let mut last = None;
+            let mut last_rules = None;
+            const RULES: &str = "system-indexer://local/cleaner-rules";
             loop {
                 let command = if urls.is_empty() {
                     rx.recv().unwrap_or(None)
@@ -265,10 +298,18 @@ impl Subscriptions {
                         Ok(command) => command,
                         Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
                         Err(_) => {
+                            if urls.contains(RULES) {
+                                let stamp = crate::cleaner::rules_revision(&path);
+                                if stamp!=last_rules && send_response(&json!({"jsonrpc":"2.0","method":"notifications/resources/updated","params":{"uri":RULES}})).is_err(){return}
+                                last_rules = stamp;
+                            }
+                            if urls.len() == 1 && urls.contains(RULES) {
+                                continue;
+                            }
                             let current = storage::read(&path)
                                 .and_then(|c| search::generation(&c))
                                 .ok();
-                            if last.is_some() && current != last {
+                            if current != last {
                                 for url in &urls {
                                     if url == "system-indexer://local/cleaner-rules" {
                                         continue;
@@ -282,16 +323,21 @@ impl Subscriptions {
                     }
                 };
                 match command {
-                    Some((url, true)) => {
+                    Some((url, true, reply)) => {
                         if urls.is_empty() {
                             last = storage::read(&path)
                                 .and_then(|c| search::generation(&c))
                                 .ok();
                         }
+                        if url == RULES {
+                            last_rules = crate::cleaner::rules_revision(&path);
+                        }
                         urls.insert(url);
+                        let _ = reply.send(());
                     }
-                    Some((url, false)) => {
+                    Some((url, false, reply)) => {
                         urls.remove(&url);
+                        let _ = reply.send(());
                     }
                     None => break,
                 }
@@ -364,6 +410,15 @@ impl Session {
                 );
             }
             method if method.starts_with("job_") => return self.jobs.action(method, args),
+            op if op.starts_with("cleaner_") => {
+                return crate::cleaner::dispatch(
+                    &self.path,
+                    op,
+                    args,
+                    self.full,
+                    &crate::scan::Control::default(),
+                )
+            }
             "database_catalog" => {
                 return crate::volumes::DatabaseCatalog::open(&self.path)?.describe()
             }
@@ -455,9 +510,6 @@ impl Session {
                     json!({"objects":rows,"truncated":more,"kind":{"0":"file","1":"directory","2":"link"},"timestamps":"Unix seconds","bytes":"logical bytes"}),
                 )
             }
-            "cleaner_rules" => Ok(crate::cleaner::rules()),
-            "cleaner_scan" => crate::cleaner::scan(&c, args),
-            "cleaner_preview" => crate::cleaner::preview(&c, args),
             "diagnostics_report" => diagnostics_report(&self.path, &c, args),
             _ => Err("Unknown tool".into()),
         }
@@ -513,11 +565,15 @@ impl Session {
                         Err(e) => return Some(error(id, -32603, &e.to_string())),
                     }
                 } else {
+                    // The initial revision must be captured before we acknowledge
+                    // subscribe, even if the client writes immediately afterwards.
+                    let (tx, rx) = crossbeam_channel::bounded(1);
                     if self
                         .subscriptions
                         .tx
-                        .send(Some((uri.to_owned(), method == "resources/subscribe")))
+                        .send(Some((uri.to_owned(), method == "resources/subscribe", tx)))
                         .is_err()
+                        || rx.recv_timeout(std::time::Duration::from_secs(5)).is_err()
                     {
                         return Some(error(id, -32603, "Subscription unavailable"));
                     }

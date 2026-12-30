@@ -43,7 +43,13 @@ impl Job {
         let mut v = json!({"job_id":self.id,"operation":self.name,"state":state,"created_at":self.created,
             "started_at":self.started,"finished_at":self.finished,"done":self.finished.is_some(),"progress":self.control.status().value()});
         match &self.outcome {
-            Some(Ok(data)) if result => v["result"] = data.clone(),
+            Some(Ok(data)) if result => {
+                let mut data = data.clone();
+                if self.name.starts_with("cleaner_") {
+                    data["job_id"] = json!(self.id);
+                }
+                v["result"] = data
+            }
             Some(Err(e)) => v["error"] = json!(e),
             _ => (),
         }
@@ -233,6 +239,9 @@ pub(crate) fn perform(db: &Path, full: bool, name: &str, args: &Value, ctl: &Con
         ..Default::default()
     };
     ctl.report(&mut progress, start);
+    if name.starts_with("cleaner_") {
+        return crate::cleaner::dispatch(db, name, args, full, ctl);
+    }
     match name {
         "refresh_index" if full => {
             return Ok(sync::refresh(
@@ -268,7 +277,6 @@ pub(crate) fn perform(db: &Path, full: bool, name: &str, args: &Value, ctl: &Con
     c.execute_batch("BEGIN")?;
     match name {
         "diagnostics_report" => crate::mcp::diagnostics_report(db, &c, args),
-        "cleaner_scan" => crate::cleaner::scan(&c, args),
         _ => Err("Недоступная операция задания".into()),
     }
 }

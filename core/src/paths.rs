@@ -60,6 +60,9 @@ impl Exclusions {
         if let Some(control) = env::var_os("SI_CONTROL") {
             this.add(Path::new(&control))?;
         }
+        if let Some(root) = crate::cleaner::vault_root() {
+            this.add(&root)?;
+        }
         for file in [Some(db), other].into_iter().flatten() {
             let file = absolute(file)?;
             if let Some(parent) = file.parent() {
