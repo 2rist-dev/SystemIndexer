@@ -103,7 +103,8 @@ pub fn rebuild_timed(db: &Connection, mut report: impl FnMut(&str, u64)) -> R<()
         db.execute_batch("INSERT INTO name_search(name_search) VALUES('rebuild');")?;
     }
     db.execute_batch("INSERT INTO name_search(name_search,rank) VALUES('automerge',4),('crisismerge',16),('hashsize',1048576);
-CREATE INDEX IF NOT EXISTS file_size_idx ON entries(bytes,id) WHERE kind=0;
+        CREATE INDEX IF NOT EXISTS file_size_idx ON entries(bytes,id) WHERE kind=0;
+        CREATE INDEX IF NOT EXISTS si_modified_idx ON entries(coalesce(mtime,-1),id);
         CREATE INDEX IF NOT EXISTS name_idx ON entries(name COLLATE NOCASE);")?;
     report("search", phase.elapsed().as_millis() as u64);
     let phase = Instant::now();

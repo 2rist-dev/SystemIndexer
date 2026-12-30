@@ -646,7 +646,7 @@ impl DatabaseCatalog {
                 ensure_regular(&file)?;
                 let shard = storage::read(&file)?;
                 verify_part(&shard, &part)?;
-                storage::snapshot(&shard, &target.part_path(&part.key)?)?;
+                storage::snapshot_controlled(&shard, &target.part_path(&part.key)?, control)?;
                 count += 1;
             }
             let metadata = self.home()?.join("catalog.sqlite");
@@ -657,7 +657,7 @@ impl DatabaseCatalog {
             )?;
         }
         control.checkpoint()?;
-        storage::snapshot(&src, destination)?;
+        storage::snapshot_controlled(&src, destination, control)?;
         Ok(json!({"path":target.database,"parts":count,"generation":self.generation}))
     }
     /// Extract a standalone, searchable index into a new file. Do not replace
@@ -673,7 +673,7 @@ impl DatabaseCatalog {
         verify_part(&storage::read(&src)?, &part)?;
         let _guard = storage::Lease::writer(destination)?;
         control.checkpoint()?;
-        storage::migrate(&src, destination)?;
+        storage::migrate_controlled(&src, destination, control)?;
         Ok(json!({"path":destination,"key":key,"roots":part.roots,"source":"initial_scan"}))
     }
 }

@@ -25,4 +25,6 @@ CREATE TABLE IF NOT EXISTS change_log(
     path TEXT NOT NULL,previous_path TEXT,kind INTEGER NOT NULL,bytes INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS errors_path ON errors(volume,path);
 CREATE INDEX IF NOT EXISTS si_dir_identity ON entries(volume, file_id) WHERE kind=1 AND file_id IS NOT NULL;
+CREATE TABLE IF NOT EXISTS si_index_generation(id TEXT PRIMARY KEY);
+INSERT INTO si_index_generation SELECT lower(hex(randomblob(16))) WHERE NOT EXISTS(SELECT 1 FROM si_index_generation);
 PRAGMA user_version=3;

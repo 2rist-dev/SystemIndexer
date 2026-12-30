@@ -155,7 +155,7 @@ fn wildcard(pattern: &[char], s: &str) -> bool {
     pattern[j..].iter().all(|s| *s == '*')
 }
 
-#[derive(Default, Debug)]
+#[derive(Default, Debug, Hash)]
 pub struct Filter {
     pub name: String,
     pub mode: String,
@@ -167,6 +167,10 @@ pub struct Filter {
     pub scope: Option<i64>,
     pub modified_after: Option<i64>,
     pub volume: Option<i64>,
+    pub volumes: Vec<i64>,
+    pub roots: Vec<String>,
+    pub sort: String,
+    pub descending: bool,
 }
 impl Filter {
     pub fn parse(c: &Connection, v: &Value) -> R<Self> {
@@ -203,6 +207,56 @@ impl Filter {
         } else {
             None
         };
+        let mut volumes = Vec::new();
+        if let Some(ids) = v["volumes"].as_array() {
+            if v.get("volume").is_some() {
+                return Err("Выберите volume либо volumes".into());
+            }
+            for id in ids {
+                volumes.push(id.as_i64().filter(|n| *n > 0).ok_or("Неверный ID тома")?);
+            }
+            volumes.sort_unstable();
+            volumes.dedup();
+        }
+        let mut roots = Vec::new();
+        if let Some(items) = v["roots"].as_array() {
+            if scope.is_some() {
+                return Err("Не объединяйте roots с under или scope".into());
+            }
+            for root in items {
+                let id = resolve(c, root.as_str().ok_or("Укажите строки путей")?)?;
+                let row = entry(c, id)?;
+                if row["kind"] != 1 {
+                    return Err("В roots допустимы только папки".into());
+                }
+                roots.push(format!(
+                    "{}\\",
+                    normalized(row["path"].as_str().unwrap_or_default())
+                ));
+            }
+            roots.sort();
+            roots.dedup();
+        }
+        let mut sort = text("sort");
+        if sort.is_empty() {
+            sort = if mode == "prefix" && name.is_ascii() && !name.is_empty() {
+                "name"
+            } else {
+                "id"
+            }
+            .into();
+        }
+        if !matches!(
+            sort.as_str(),
+            "id" | "name" | "size" | "mtime" | "path" | "relevance"
+        ) {
+            return Err("Неверная сортировка".into());
+        }
+        let descending = v["order"]
+            .as_str()
+            .map(|s| s == "desc")
+            .or_else(|| v["ascending"].as_bool().map(|x| !x))
+            .unwrap_or(matches!(sort.as_str(), "size" | "mtime" | "relevance"));
         let min = v["min"].as_i64().unwrap_or(0).max(0);
         let max = v["max"].as_i64();
         if max.is_some_and(|m| m < min) {
@@ -223,12 +277,46 @@ impl Filter {
             scope,
             modified_after: v["modified_after"].as_i64(),
             volume: v["volume"].as_i64(),
+            volumes,
+            roots,
+            sort,
+            descending,
         })
     }
 }
 
 pub fn find(c: &Connection, filter: &Filter, offset: usize, limit: usize) -> R<Value> {
+    find_page(c, filter, offset, limit, None, false)
+}
+pub fn find_page(
+    c: &Connection,
+    filter: &Filter,
+    offset: usize,
+    limit: usize,
+    cursor: Option<&str>,
+    explain: bool,
+) -> R<Value> {
+    if cursor.is_some() && offset != 0 {
+        return Err("Нельзя одновременно использовать cursor и offset".into());
+    }
     let f = filter;
+    if f.sort == "path" && offset > 10_000 {
+        return Err("Для глубокой сортировки по пути используйте cursor".into());
+    }
+    let generation = generation(c)?;
+    let sig = signature(&generation, f);
+    let last = cursor
+        .map(|s| decode_cursor(s, sig))
+        .transpose()?
+        .map(|id| entry(c, id))
+        .transpose()?;
+    let mut ordered = std::collections::BTreeMap::<(String, i64), Value>::new();
+    let path_key = last.as_ref().map(|v| {
+        (
+            normalized(v["path"].as_str().unwrap_or_default()),
+            v["id"].as_i64().unwrap_or_default(),
+        )
+    });
     let pattern: Vec<char> = f.name.chars().collect();
     let literal = if f.mode == "glob" {
         f.name
@@ -247,7 +335,8 @@ pub fn find(c: &Connection, filter: &Filter, offset: usize, limit: usize) -> R<V
     let prefix = f.mode == "prefix" && f.name.is_ascii() && !f.name.is_empty();
     let indexed =
         !exact && !prefix && needle.chars().count() >= 3 && storage::exists(c, "name_search")?;
-    let totals = storage::exists(c, "directory_totals")?;
+    let totals =
+        f.kind != Some(0) && f.extension.is_empty() && storage::exists(c, "directory_totals")?;
     let size = if totals {
         "coalesce(t.total,e.bytes)"
     } else {
@@ -287,6 +376,12 @@ pub fn find(c: &Connection, filter: &Filter, offset: usize, limit: usize) -> R<V
         sql.push_str("AND e.volume=? ");
         values.push(v.into())
     }
+    if !f.volumes.is_empty() {
+        sql.push_str("AND e.volume IN (");
+        sql.push_str(&vec!["?"; f.volumes.len()].join(","));
+        sql.push_str(") ");
+        values.extend(f.volumes.iter().copied().map(Sql::Integer));
+    }
     if let Some(k) = f.kind {
         sql.push_str("AND e.kind=? ");
         values.push(k.into())
@@ -316,12 +411,55 @@ pub fn find(c: &Connection, filter: &Filter, offset: usize, limit: usize) -> R<V
     } else {
         None
     };
-    if indexed {
-        sql.push_str("ORDER BY name_search.rowid")
-    } else if prefix {
-        sql.push_str("ORDER BY e.name COLLATE NOCASE,e.id")
-    } else {
-        sql.push_str("ORDER BY e.id")
+    let key = match f.sort.as_str() {
+        "name" => "e.name COLLATE NOCASE",
+        "size" => size,
+        "mtime" => "coalesce(e.mtime,-1)",
+        "relevance" => {
+            let query = f.name.clone();
+            c.create_scalar_function(
+                "si_rank",
+                1,
+                rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC
+                    | rusqlite::functions::FunctionFlags::SQLITE_UTF8,
+                move |ctx| {
+                    let name: String = ctx.get(0)?;
+                    Ok(relevance(&name.to_lowercase(), &query))
+                },
+            )?;
+            "si_rank(e.name)"
+        }
+        _ => {
+            if indexed {
+                "name_search.rowid"
+            } else {
+                "e.id"
+            }
+        }
+    };
+    let dir = if f.descending { "DESC" } else { "ASC" };
+    let cmp = if f.descending { "<" } else { ">" };
+    if f.sort != "path" {
+        let plain = f.sort == "id" || f.sort.is_empty();
+        if let Some(row) = &last {
+            if plain {
+                sql.push_str(&format!("AND {key} {cmp} ? "));
+            } else {
+                sql.push_str(&format!("AND ({key},e.id) {cmp} (?,?) "));
+                let name = row["name"].as_str().unwrap_or_default();
+                values.push(match f.sort.as_str() {
+                    "name" => name.to_owned().into(),
+                    "size" => row["bytes"].as_i64().unwrap_or_default().into(),
+                    "mtime" => row["mtime"].as_i64().unwrap_or(-1).into(),
+                    _ => relevance(&name.to_lowercase(), &f.name).into(),
+                });
+            }
+            values.push(row["id"].as_i64().ok_or("Курсор повреждён")?.into());
+        }
+        sql.push_str(&format!("ORDER BY {key} {dir}"));
+        if !plain {
+            sql.push_str(&format!(",e.id {dir}"));
+        }
     }
     let mut q = c.prepare_cached(&sql)?;
     let mut rs = q.query(params_from_iter(values))?;
@@ -340,7 +478,12 @@ pub fn find(c: &Connection, filter: &Filter, offset: usize, limit: usize) -> R<V
         if !matched || !lower.ends_with(&f.extension) {
             continue;
         }
-        if scope_path.is_none() && f.path.is_empty() && skipped < offset {
+        if scope_path.is_none()
+            && f.roots.is_empty()
+            && f.path.is_empty()
+            && f.sort != "path"
+            && skipped < offset
+        {
             skipped += 1;
             continue;
         }
@@ -350,21 +493,69 @@ pub fn find(c: &Connection, filter: &Filter, offset: usize, limit: usize) -> R<V
         } else {
             name.to_owned()
         };
-        if scope_path.is_some() || !f.path.is_empty() {
+        if scope_path.is_some() || !f.roots.is_empty() || !f.path.is_empty() {
             let n = normalized(&path);
-            if !n.contains(&f.path) || scope_path.as_ref().is_some_and(|s| !n.starts_with(s)) {
+            if !n.contains(&f.path)
+                || scope_path.as_ref().is_some_and(|s| !n.starts_with(s))
+                || (!f.roots.is_empty() && !f.roots.iter().any(|s| n.starts_with(s)))
+            {
                 continue;
             }
         }
-        if skipped < offset {
+        if f.sort != "path" && skipped < offset {
             skipped += 1;
             continue;
         }
-        results.push(json!({"id":r.get::<_,i64>(0)?,"parent":parent,"name":name,"kind":r.get::<_,i64>(3)?,
-            "bytes":r.get::<_,i64>(4)?,"mtime":r.get::<_,Option<i64>>(5)?,"volume":r.get::<_,i64>(6)?,"path":path}));
-        if results.len() > limit {
-            break;
+        let id: i64 = r.get(0)?;
+        let k = if f.sort == "path" {
+            let k = (normalized(&path), id);
+            if path_key
+                .as_ref()
+                .is_some_and(|v| if f.descending { k >= *v } else { k <= *v })
+            {
+                continue;
+            }
+            if ordered.len() > offset + limit {
+                let boundary = if f.descending {
+                    ordered.first_key_value()
+                } else {
+                    ordered.last_key_value()
+                };
+                if boundary.is_some_and(|(b, _)| if f.descending { k <= *b } else { k >= *b }) {
+                    continue;
+                }
+            }
+            Some(k)
+        } else {
+            None
+        };
+        let mut row = json!({"id":id,"parent":parent,"name":name,"kind":r.get::<_,i64>(3)?,
+            "bytes":r.get::<_,i64>(4)?,"mtime":r.get::<_,Option<i64>>(5)?,"volume":r.get::<_,i64>(6)?,"path":path});
+        if explain || f.sort == "relevance" {
+            row["score"] = json!(relevance(&lower, &f.name));
         }
+        if let Some(k) = k {
+            ordered.insert(k, row);
+            if ordered.len() > offset + limit + 1 {
+                if f.descending {
+                    ordered.pop_first();
+                } else {
+                    ordered.pop_last();
+                }
+            }
+        } else {
+            results.push(row);
+            if results.len() > limit {
+                break;
+            }
+        }
+    }
+    if f.sort == "path" {
+        results = if f.descending {
+            ordered.into_values().rev().skip(offset).collect()
+        } else {
+            ordered.into_values().skip(offset).collect()
+        };
     }
     let more = results.len() > limit;
     results.truncate(limit);
@@ -377,7 +568,122 @@ pub fn find(c: &Connection, filter: &Filter, offset: usize, limit: usize) -> R<V
     } else {
         "scan"
     };
-    Ok(json!({"rows":results,"has_more":more,"offset":offset,"method":method}))
+    let next = results
+        .last()
+        .filter(|_| more)
+        .map(|v| format!("s1-{sig:016x}-{}", v["id"]));
+    let mut response = json!({"rows":results,"has_more":more,"offset":offset,"method":method,"next_cursor":next,
+        "generation":generation,"sort":f.sort,"order":dir.to_lowercase()});
+    if explain {
+        response["explanation"] = json!({"mode":f.mode,"literal":needle,"strategy":method,"scope":scope_path,
+            "roots":f.roots,"volumes":f.volumes,"volume":f.volume,
+            "ranking":"4 exact, 3 prefix, 2 substring, 1 wildcard, 0 empty query","tie_breaker":"id",
+            "final_filter":"Unicode lowercase, extension and path filters","cursor":"Keyset within this index generation"});
+    }
+    Ok(response)
+}
+
+pub fn generation(c: &Connection) -> R<String> {
+    let id = if storage::exists(c, "si_index_generation")? {
+        c.query_row("SELECT id FROM si_index_generation", [], |r| {
+            r.get::<_, String>(0)
+        })?
+    } else {
+        "legacy".into()
+    };
+    let revision = if storage::exists(c, "index_meta")? {
+        c.query_row(
+            "SELECT prepared_at,revision FROM index_meta WHERE singleton=1",
+            [],
+            |r| Ok(format!("{}-{}", r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+        )?
+    } else {
+        c.query_row("SELECT coalesce(max(id),0) FROM entries", [], |r| {
+            Ok(r.get::<_, i64>(0)?.to_string())
+        })?
+    };
+    Ok(format!("{id}-{revision}"))
+}
+
+fn relevance(name: &str, query: &str) -> i64 {
+    if query.is_empty() {
+        0
+    } else if name == query {
+        4
+    } else if name.starts_with(query) {
+        3
+    } else if name.contains(query) {
+        2
+    } else {
+        1
+    }
+}
+fn signature(generation: &str, filter: &Filter) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    generation.hash(&mut h);
+    filter.hash(&mut h);
+    h.finish()
+}
+fn decode_cursor(cursor: &str, sig: u64) -> R<i64> {
+    let expected = format!("s1-{sig:016x}-");
+    cursor
+        .strip_prefix(&expected)
+        .and_then(|last| last.parse::<i64>().ok())
+        .filter(|n| *n > 0)
+        .ok_or_else(|| {
+            "Курсор устарел или изменены параметры поиска. Начните с первой страницы.".into()
+        })
+}
+
+/// Probe a local indexed root only. Never connect to a remote share as a
+/// side effect of returning a search result or database status.
+pub fn volume_state(c: &Connection, volume: i64) -> R<&'static str> {
+    let (root,expected):(String,Option<String>)=c.query_row("SELECT v.root,e.file_id FROM volumes v JOIN entries e ON e.volume=v.id AND e.parent IS NULL WHERE v.id=?",[volume],|r|Ok((r.get(0)?,r.get(1)?)))?;
+    #[cfg(windows)]
+    {
+        if !root.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+            || root.as_bytes().get(1) != Some(&b':')
+            || root.as_bytes().get(2) != Some(&b'\\')
+        {
+            return Ok("unknown");
+        }
+        let mount: Vec<u16> = root[..3].encode_utf16().chain(Some(0)).collect();
+        // SAFETY: NUL-terminated drive root valid for this call.
+        if unsafe { windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(mount.as_ptr()) } == 4 {
+            return Ok("network");
+        }
+        let actual = crate::ntfs::win::file_id(std::path::Path::new(&root));
+        return Ok(match (actual, expected) {
+            (None, _) => "unavailable",
+            (Some(actual), Some(expected)) if actual != expected => "replaced",
+            _ => "online",
+        });
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = expected;
+        Ok(if std::path::Path::new(&root).is_dir() {
+            "online"
+        } else {
+            "unavailable"
+        })
+    }
+}
+pub fn annotate_volumes(c: &Connection, result: &mut Value) -> R<()> {
+    let mut states = HashMap::new();
+    if let Some(rows) = result["rows"].as_array_mut() {
+        for row in rows {
+            if let Some(v) = row["volume"].as_i64() {
+                let state = states
+                    .entry(v)
+                    .or_insert_with(|| volume_state(c, v).unwrap_or("unknown"));
+                row["volume_id"] = json!(v);
+                row["volume_state"] = json!(state);
+            }
+        }
+    }
+    Ok(())
 }
 
 pub fn status(c: &Connection) -> R<Value> {

@@ -1,4 +1,4 @@
-use crate::{catalog, R};
+use crate::{catalog, scan::Control, R};
 use rusqlite::{
     backup::{Backup, StepResult},
     Connection, OpenFlags,
@@ -119,10 +119,14 @@ pub fn check(c: &Connection, full: bool) -> R<()> {
 /// Copy a consistent SQLite snapshot, including any committed WAL frames. The
 /// destination is updated in one transaction. Readers can keep their handles.
 pub fn copy_into(src: &Connection, dst: &mut Connection) -> R<()> {
+    copy_controlled(src, dst, &Control::default())
+}
+fn copy_controlled(src: &Connection, dst: &mut Connection, ctl: &Control) -> R<()> {
     let job = Backup::new(src, dst)?;
     let mut last = Instant::now();
     loop {
-        match job.step(4096)? {
+        ctl.checkpoint()?;
+        match job.step(1024)? {
             StepResult::Done => return Ok(()),
             StepResult::More => last = Instant::now(),
             StepResult::Busy | StepResult::Locked if last.elapsed() < Duration::from_secs(5) => {
@@ -133,20 +137,52 @@ pub fn copy_into(src: &Connection, dst: &mut Connection) -> R<()> {
     }
 }
 pub fn snapshot(c: &Connection, dst: &Path) -> R<()> {
-    let mut dest = create(dst)?;
-    copy_into(c, &mut dest)?;
-    dest.execute_batch("PRAGMA journal_mode=DELETE;")?;
-    check(&dest, false)
+    snapshot_controlled(c, dst, &Control::default())
+}
+fn staged_copy(c: &Connection, dst: &Path, control: &Control, migrate: bool) -> R<()> {
+    if dst.exists() {
+        return Err("Файл назначения уже существует".into());
+    }
+    let destination = std::path::absolute(dst)?;
+    let parent = destination.parent().ok_or("Нет каталога назначения")?;
+    let staging = tempfile::Builder::new()
+        .prefix(".si-copy-")
+        .suffix(".tmp")
+        .tempfile_in(parent)?
+        .into_temp_path();
+    {
+        let mut dest = write(&staging)?;
+        control.install(&mut dest)?;
+        copy_controlled(c, &mut dest, control)?;
+        dest.execute_batch("PRAGMA journal_mode=DELETE;")?;
+        if migrate {
+            let tx = dest.transaction()?;
+            catalog::rebuild(&tx)?;
+            // A standalone migrated DB has no adjacent snapshot set.
+            tx.execute_batch("DROP TABLE IF EXISTS si_generation;DROP TABLE IF EXISTS si_sources;DROP TABLE IF EXISTS si_parts;")?;
+            tx.commit()?;
+        }
+        check(&dest, migrate)?;
+    }
+    control.checkpoint()?;
+    staging.persist_noclobber(destination)?;
+    Ok(())
+}
+pub(crate) fn snapshot_controlled(c: &Connection, dst: &Path, control: &Control) -> R<()> {
+    staged_copy(c, dst, control, false)
 }
 pub fn backup(c: &Connection, db: &Path, why: &str) -> R<PathBuf> {
+    let path = backup_path(db, why)?;
+    snapshot(c, &path)?;
+    Ok(path)
+}
+pub(crate) fn backup_path(db: &Path, why: &str) -> R<PathBuf> {
     let dir = sibling(db, ".backups");
     fs::create_dir_all(&dir)?;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_nanos();
-    let path = dir.join(format!("{why}-{now}.sqlite"));
-    snapshot(c, &path)?;
-    Ok(path)
+    Ok(dir.join(format!("{why}-{now}.sqlite")))
 }
 
 /// Called under the writer lease. Pre-v3 databases retain a standalone backup.
@@ -164,15 +200,12 @@ pub fn prepare(c: &mut Connection, db: &Path) -> R<bool> {
     Ok(true)
 }
 pub fn migrate(source: &Path, dest: &Path) -> R<()> {
+    migrate_controlled(source, dest, &Control::default())
+}
+pub(crate) fn migrate_controlled(source: &Path, dest: &Path, control: &Control) -> R<()> {
     let src = read(source)?;
     validate(&src)?;
-    let mut dst = create(dest)?;
-    copy_into(&src, &mut dst)?;
-    let tx = dst.transaction()?;
-    catalog::rebuild(&tx)?;
-    tx.commit()?;
-    dst.execute_batch("PRAGMA journal_mode=DELETE;")?;
-    check(&dst, true)
+    staged_copy(&src, dest, control, true)
 }
 pub fn publish(stage: &Path, db: &Path) -> R<Option<PathBuf>> {
     let new = read(stage)?;

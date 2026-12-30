@@ -2,6 +2,7 @@
 pub mod cleaner;
 mod catalog;
 mod journal;
+mod jobs;
 mod listing;
 #[cfg(windows)]
 mod mft;
