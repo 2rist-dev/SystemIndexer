@@ -150,6 +150,7 @@ ApplicationWindow {
     property string matchType: ""
     property bool filtered: kind>=0 || !!ext || !!minMB || !!maxMB || !!within || !!matchType
     property bool stale: false
+    property bool pendingFileRefresh: false
     property bool autoEnabled: prefs.autoUpdate
     property bool indexBusy: !!state.busy && (!state.auto || !!state.paused || !!state.stats && (state.stats.elapsed_ms>=150 || state.stats.phase==="prepare"))
     property bool paused: !!state.paused
@@ -283,7 +284,17 @@ ApplicationWindow {
         stopCountdown()
         if(action==="scan" && !roots.trim()) {indexError="Выберите диск или добавьте папку.";return}
         var e=backend.control(action,settingsData())
-        if(e){indexError=e;return}
+        if(e){
+            // A file action must not lose its refresh when another index task
+            // is writing the database. Defer it until that task completes.
+            if(action==="refresh" && String(e).indexOf("Операция уже выполняется")>=0){
+                pendingFileRefresh=true
+                indexError=""
+                return
+            }
+            indexError=e;return
+        }
+        if(action==="refresh")pendingFileRefresh=false
         if(action==="scan" || action==="resume") {
             prefs.savedRoots=roots
             prefs.exclusions=exclusions
@@ -307,6 +318,11 @@ ApplicationWindow {
             if(manual) tell("Индекс обновлён")
         }
         if(finished && next.cancelled && !next.auto)tell("Операция отменена")
+        if(finished && pendingFileRefresh && !next.busy){
+            // The writer is closed now, so the deferred refresh can run
+            // against the just-completed file operation safely.
+            runIndex("refresh")
+        }
         var newGeneration=String(info.revision_time||0)
         var replaced=!!generation && newGeneration!==generation
         var changed=revision>=0 && info.revision!==revision
