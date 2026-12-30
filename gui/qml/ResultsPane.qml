@@ -214,6 +214,19 @@ Item {
             }
             FlatButton {glyph:"link";subtle:true;hint:"Ввести путь  ·  Ctrl + L";onClicked:pane.focusAddress()}
         }
+        RowLayout {
+            Layout.fillWidth:true
+            visible:pane.tree
+            spacing:6
+            FlatButton {text:pane.small?"":"Копировать";glyph:"copy";hint:"Копировать выбранные объекты";enabled:pane.picked>0;onClicked:pane.app.copyFiles(false)}
+            FlatButton {text:pane.small?"":"Вырезать";glyph:"cut";hint:"Переместить выбранные объекты";enabled:pane.picked>0;onClicked:pane.app.copyFiles(true)}
+            FlatButton {text:pane.small?"":"Вставить";glyph:"paste";hint:"Вставить в текущую папку";enabled:pane.app.fileClipboard.paths.length>0;onClicked:pane.app.pasteFiles()}
+            FlatButton {text:pane.small?"":"Новая папка";glyph:"folder-add";hint:"Создать папку в текущем расположении";onClicked:pane.app.createFolder()}
+            FlatButton {text:pane.small?"":"Переименовать";glyph:"edit";hint:"Переименовать один выбранный объект";enabled:pane.picked===1;onClicked:pane.app.renameFile()}
+            FlatButton {text:pane.small?"":"В корзину";glyph:"trash";danger:true;hint:"Переместить выбранные объекты в Корзину Windows";enabled:pane.picked>0;onClicked:pane.app.trashFiles()}
+            Item {Layout.fillWidth:true}
+            UiText {visible:pane.app.fileBusy;text:"Выполняется…";color:pane.app.muted;font.pixelSize:12}
+        }
         TreeMap {
             app:pane.app
             visible:pane.app.mapVisible

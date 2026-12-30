@@ -62,6 +62,7 @@ ApplicationWindow {
     Backend { id: backend }
     Backend { id: summaryReader }
     Backend { id: mapReader }
+    Backend { id: fileOps }
     Settings {
         id: prefs
         location: backend.settings()
@@ -101,6 +102,7 @@ ApplicationWindow {
     property bool busy: false
     property bool summaryBusy: false
     property bool mapBusy: false
+    property bool fileBusy: false
     property string mapKey: ""
     property bool mapVisible: mode==="tree" && prefs.showMap && !query.text.trim()
     property bool readingMore: false
@@ -133,6 +135,12 @@ ApplicationWindow {
     property var selected: ({})
     property int selectionCount: Object.keys(selected).length
     property var menuData: ({})
+    property var fileClipboard: ({paths:[],cut:false})
+    property var fileCallback: null
+    property var fileTrashPaths: []
+    property string fileDialogKind: ""
+    property string fileDialogPath: ""
+    property string fileDialogName: ""
     property bool showFilters: false
     property int kind: -1
     property string ext: ""
@@ -535,6 +543,71 @@ ApplicationWindow {
     }
     function exportCurrent(){exportDialog.open()}
     function copySelection(){copyText(Object.keys(selected).join("\n"))}
+    function operationTarget() {
+        if (mode==="tree" && pathText) return pathText
+        if (menuData && menuData.kind===1 && menuData.path) return menuData.path
+        var paths=Object.keys(selected)
+        var value=paths.length ? paths[0] : ""
+        if (!value) return ""
+        var slash=Math.max(value.lastIndexOf("\\"),value.lastIndexOf("/"))
+        return slash>2 ? value.substring(0,slash) : value.substring(0,slash+1)
+    }
+    function selectedFilePaths() {
+        var paths=Object.keys(selected)
+        if (!paths.length && menuData && menuData.path) paths=[menuData.path]
+        return paths
+    }
+    function copyFiles(cut) {
+        var paths=selectedFilePaths()
+        if (!paths.length) { tell("Выберите файлы или папки"); return }
+        fileClipboard={paths:paths,cut:!!cut}
+        tell(cut ? "Объекты вырезаны · выберите папку и нажмите «Вставить»" : "Объекты скопированы · выберите папку и нажмите «Вставить»")
+    }
+    function startFileOperation(payload, callback) {
+        if (fileBusy) return
+        fileCallback=callback||null; fileBusy=true
+        fileOps.start("file_operation",JSON.stringify(payload),0,1)
+    }
+    function finishFileOperation(v) {
+        fileBusy=false
+        if (v.error) { tell(v.error); return }
+        if (fileCallback) { var f=fileCallback; fileCallback=null; f(v); return }
+        tell("Операция завершена"); refresh()
+    }
+    function pasteFiles() {
+        if (!fileClipboard.paths.length) { tell("Буфер файлов пуст"); return }
+        var destination=operationTarget()
+        if (!destination) { tell("Откройте папку назначения в проводнике"); return }
+        startFileOperation({op:"paste",sources:fileClipboard.paths,destination:destination,cut:fileClipboard.cut},function(v){
+            tell((v.cut?"Перемещено объектов: ":"Скопировано объектов: ")+number(v.count))
+            if (v.cut) fileClipboard={paths:[],cut:false}
+            refresh()
+        })
+    }
+    function trashFiles() {
+        var paths=selectedFilePaths()
+        if (!paths.length) { tell("Выберите файлы или папки"); return }
+        fileTrashPaths=paths; fileConfirm.open()
+    }
+    function renameFile() {
+        var paths=selectedFilePaths()
+        if (paths.length!==1) { tell("Для переименования выберите один объект"); return }
+        fileDialogKind="rename"; fileDialogPath=paths[0]
+        fileDialogName=String(menuData.name || paths[0].substring(Math.max(paths[0].lastIndexOf("\\"),paths[0].lastIndexOf("/"))+1))
+        fileDialog.open()
+    }
+    function createFolder() {
+        var destination=operationTarget()
+        if (!destination) { tell("Откройте папку, в которой нужно создать каталог"); return }
+        fileDialogKind="mkdir"; fileDialogPath=destination; fileDialogName="Новая папка"; fileDialog.open()
+    }
+    function commitFileDialog() {
+        var name=fileDialogName.trim()
+        if (!name) { tell("Введите имя"); return }
+        if (fileDialogKind==="rename") startFileOperation({op:"rename",path:fileDialogPath,name:name})
+        else startFileOperation({op:"mkdir",destination:fileDialogPath,name:name})
+        fileDialog.close()
+    }
     function selectAllVisible(){var s={};for(var i=0;i<rows.length;i++)if(rows[i].path)s[rows[i].path]=true;selected=s}
     function cancelQuery(){backend.cancelRead();busy=false;readingMore=false;tell("Запрос остановлен")}
     function onEscapeKey(){
@@ -549,7 +622,7 @@ ApplicationWindow {
     function openScan(){go("scan")}
     Component.onCompleted: setup()
     onClosing: function(close) {
-        if(cleaner.writing){ close.accepted=false; tell("Дождитесь завершения операции Cleaner");return }
+        if(cleaner.writing || fileBusy){ close.accepted=false; tell("Дождитесь завершения файловой операции");return }
         prefs.sync()
     }
     TextEdit { id: clipboard; visible: false; textFormat: TextEdit.PlainText }
@@ -564,7 +637,7 @@ ApplicationWindow {
     Timer {
         interval: 20
         repeat: true
-        running: win.busy || win.mapBusy || win.summaryBusy
+        running: win.busy || win.mapBusy || win.summaryBusy || win.fileBusy
         onTriggered: {
             try {
                 var s=""
@@ -581,8 +654,9 @@ ApplicationWindow {
                     if(!map.error && win.mapVisible)win.mapRows=map.rows||[]
                     else if(map.error)win.tell(map.error)
                 }
+                if(win.fileBusy && (s=fileOps.poll()))win.finishFileOperation(JSON.parse(s))
             }catch(e){
-                win.busy=false;win.mapBusy=false;win.summaryBusy=false;win.readingMore=false
+                win.busy=false;win.mapBusy=false;win.summaryBusy=false;win.fileBusy=false;win.readingMore=false
                 win.problem=String(e);backend.log(win.problem)
             }
         }
@@ -621,6 +695,12 @@ ApplicationWindow {
         ItemAction { text: "Перейти к папке в индексе";onTriggered:win.locate(win.menuData,false) }
         ItemAction { text: "Копировать путь";onTriggered:win.copyText(win.menuData.path) }
         ItemAction { text: "Копировать имя";onTriggered:win.copyText(win.menuData.name) }
+        MenuSeparator {}
+        ItemAction { text: "Копировать объект";enabled:win.menuData.action!=="removed";onTriggered:win.copyFiles(false) }
+        ItemAction { text: "Вырезать объект";enabled:win.menuData.action!=="removed";onTriggered:win.copyFiles(true) }
+        ItemAction { text: "Вставить сюда";enabled:win.fileClipboard.paths.length>0 && win.menuData.kind===1;onTriggered:win.pasteFiles() }
+        ItemAction { text: "Переименовать";enabled:win.menuData.action!=="removed";onTriggered:win.renameFile() }
+        ItemAction { text: "Отправить в корзину";enabled:win.menuData.action!=="removed";onTriggered:win.trashFiles() }
         ItemAction { text:"Копировать прежний путь";visible:!!win.menuData.previous_path;height:visible ? 37 : 0;onTriggered:win.copyText(win.menuData.previous_path) }
     }
     function confirmScan(){if(!hasDb)runIndex("scan");else confirm.open()}
@@ -647,6 +727,45 @@ ApplicationWindow {
                 FlatButton {objectName:"confirm-scan";text:"Перестроить";primary:true;onClicked:{confirm.close();win.runIndex("scan")}}
             }
         }
+    }
+    Dialog {
+        id: fileConfirm
+        title: "Отправить в корзину?"
+        modal: true
+        anchors.centerIn: parent
+        width: Math.min(510,win.width-40)
+        padding: 22
+        background: Rectangle { color: win.raised;radius: 12;border.color: win.dividerStrong }
+        header: UiText { text:fileConfirm.title; font.pixelSize: 21;font.weight:Font.DemiBold;leftPadding:22;topPadding:20 }
+        contentItem: ColumnLayout {
+            spacing: 16
+            UiText { Layout.fillWidth:true; text:"Выбранные объекты будут перемещены в Корзину Windows. Их можно будет восстановить стандартными средствами Windows."; wrapMode:Text.WordWrap;color:win.muted }
+            UiText { Layout.fillWidth:true; text:win.number(win.fileTrashPaths.length)+" объекта(ов)"; color:win.ink; font.weight:Font.DemiBold }
+            RowLayout { Layout.alignment:Qt.AlignRight
+                FlatButton { text:"Отмена";onClicked:fileConfirm.close() }
+                FlatButton { text:"В корзину";glyph:"trash";danger:true;onClicked:{fileConfirm.close();win.startFileOperation({op:"trash",paths:win.fileTrashPaths})} }
+            }
+        }
+    }
+    Dialog {
+        id: fileDialog
+        title: fileDialogKind==="rename" ? "Переименовать" : "Новая папка"
+        modal: true
+        anchors.centerIn: parent
+        width: Math.min(470,win.width-40)
+        padding: 22
+        background: Rectangle { color: win.raised;radius: 12;border.color: win.dividerStrong }
+        header: UiText { text:fileDialog.title; font.pixelSize:21;font.weight:Font.DemiBold;leftPadding:22;topPadding:20 }
+        contentItem: ColumnLayout {
+            spacing:14
+            UiText { Layout.fillWidth:true;color:win.muted;wrapMode:Text.WordWrap;text:fileDialogKind==="rename"?"Новое имя объекта":"Папка будет создана в текущем расположении" }
+            Field { id:fileName; Layout.fillWidth:true; text:win.fileDialogName; onTextChanged:win.fileDialogName=text; Keys.onReturnPressed:win.commitFileDialog() }
+            RowLayout { Layout.alignment:Qt.AlignRight
+                FlatButton { text:"Отмена";onClicked:fileDialog.close() }
+                FlatButton { text:fileDialogKind==="rename"?"Переименовать":"Создать";primary:true;onClicked:win.commitFileDialog() }
+            }
+        }
+        onOpened:Qt.callLater(function(){fileName.forceActiveFocus();fileName.selectAll()})
     }
 
     RowLayout {

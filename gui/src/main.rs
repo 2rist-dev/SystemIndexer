@@ -2,6 +2,7 @@
 mod backend;
 mod duplicates;
 mod export;
+mod file_ops;
 mod logger;
 mod queries;
 

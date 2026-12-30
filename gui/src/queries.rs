@@ -45,6 +45,10 @@ pub fn run(
             _ => system_indexer::cleaner::dispatch(path, mode, &args, true, &ctl),
         };
     }
+    if mode == "file_operation" {
+        let args: Value = serde_json::from_str(term)?;
+        return crate::file_ops::run(&args);
+    }
     if mode == "optimize" {
         let _guard = storage::Lease::writer(path)?;
         let mut db = storage::write(path)?;
