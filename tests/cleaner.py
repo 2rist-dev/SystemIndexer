@@ -198,6 +198,9 @@ def run(exe, base):
         assert applied['job_id']==job['job_id']
         assert applied['quarantined']==2 and applied['skipped']==1 and applied['freed_bytes']==0,applied
         assert doc.is_file() and not source.exists() and not other.exists()
+        assert applied['index_updated'] and not applied['refresh_recommended'], applied
+        c.call('get_entry', path=str(source), bad=True)
+        assert all(x['path'] != str(source) for x in c.call('search_files', name='hello.tmp')['rows'])
         op=applied['operation_id']
         folder=Path(applied['log_path']).parent
         assert folder.is_relative_to(vault)
@@ -225,6 +228,7 @@ def run(exe, base):
         assert restore['eligible_count']==1 and restore['dry_run']
         restored=confirm(c,'cleaner_restore',[first],restore['preview_token'],'restore',operation_id=op)
         assert restored['changed']==1 and source.read_bytes()==b'test1'
+        assert restored['index_updated'] and c.call('get_entry',path=str(source))['bytes']==5
         assert not c.call('cleaner_restore',ids=[first],operation_id=op)['eligible_count']
         purge=c.call('cleaner_purge',ids=[second],operation_id=op)
         assert purge['irreversible'] and purge['dry_run']

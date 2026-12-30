@@ -1,21 +1,13 @@
+"""Wiring only. The filesystem, SQLite, restart and USN tests run in live.rs
+and file_ops.rs. desktop.py exercises the actual Qt event loop."""
 from pathlib import Path
 
-
 qml = Path("gui/qml/Main.qml").read_text(encoding="utf-8")
-
-# Every Explorer mutation must request an index refresh after the worker has
-# completed. Keep this as a regression check because a missing hook leaves the
-# visible database stale until the next scheduled scan.
-for marker in (
-    'if (v.cut) fileClipboard={paths:[],cut:false}\n            runIndex("refresh"); refresh()',
-    'tell("Операция завершена"); runIndex("refresh"); refresh()',
-):
-    assert marker in qml, marker
-
-# If an index task is already running, the refresh is deferred and submitted
-# once the writer is idle instead of being silently discarded.
-assert "pendingFileRefresh" in qml
-assert 'String(e).indexOf("Операция уже выполняется")>=0' in qml
-assert 'runIndex("refresh")' in qml[qml.index("if(finished && pendingFileRefresh"):]
-
-print("PASS Explorer actions refresh the index immediately and defer safely")
+worker = Path("gui/src/file_ops.rs").read_text(encoding="utf-8")
+cleaner = Path("core/src/cleaner/actions.rs").read_text(encoding="utf-8")
+for source in worker, cleaner:
+    assert "sync::after_files" in source
+assert "observeFiles(v)" in qml and 'backend.control("observe"' in qml
+assert 'app.observeFiles(v)' in Path("gui/qml/CleanerPane.qml").read_text(encoding="utf-8")
+assert 'runIndex("refresh")' not in qml.split('function finishFileOperation', 1)[1].split('function trashFiles', 1)[0]
+print("PASS folder sync wired to file operations and Cleaner")

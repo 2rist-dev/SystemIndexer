@@ -11,6 +11,7 @@ use crate::{
 use rusqlite::{params, Connection, OptionalExtension};
 use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
+    fs,
     path::{Path, PathBuf},
     time::Instant,
 };
@@ -443,6 +444,267 @@ impl Batch<'_> {
     }
 }
 
+fn apply_jobs(
+    tx: &Connection,
+    mut first_jobs: Vec<Job>,
+    exclusions: Exclusions,
+    workers: usize,
+    stats: &mut Stats,
+    control: &Control,
+    start: Instant,
+) -> R<bool> {
+    // Process parents before journal jobs for descendants. If an ancestor
+    // changes, each subsequent job is checked again before applying results.
+    first_jobs.sort_by_key(|j| (j.recursive, j.path.components().count()));
+    let have_jobs = !first_jobs.is_empty();
+    let mut batch = Batch {
+        tx,
+        delta: Delta::default(),
+        stats,
+        control,
+        queue: VecDeque::new(),
+        queued: HashSet::new(),
+        start,
+        last: start,
+    };
+    for job in first_jobs {
+        batch.schedule(job)
+    }
+    if have_jobs {
+        let workers = if batch.stats.full == 0 {
+            workers.min(batch.queue.len().max(1))
+        } else {
+            workers
+        };
+        batch.stats.workers = workers;
+        let readers = Readers::new(workers, exclusions);
+        batch.process(&readers)?;
+    }
+    let changed = batch.stats.changed + batch.stats.removed > 0
+        || batch.delta.errors_changed
+        || !batch.delta.volumes.is_empty();
+    batch.delta.apply(tx)?;
+    if changed {
+        tx.execute_batch(
+            "DELETE FROM change_log WHERE seq<=(SELECT max(seq)-10000 FROM change_log);
+            UPDATE index_meta SET revision=revision+1,changed_at=unixepoch() WHERE singleton=1;",
+        )?;
+    }
+    Ok(changed)
+}
+
+/// Update only the parents affected by a file operation. A busy writer is
+/// distinguishable from an I/O error so a caller can retain and retry its work.
+/// Never advance a USN cursor here: other changes may still need replaying.
+pub fn refresh_folders(db: &Path, folders: &[PathBuf], control: &Control) -> R<Option<Stats>> {
+    let start = Instant::now();
+    if folders.is_empty() {
+        return Ok(Some(Stats::default()));
+    }
+    let Some(_lock) = storage::Lease::try_writer(db)? else {
+        return Ok(None);
+    };
+    let mut c = storage::write(db)?;
+    control.install(&mut c)?;
+    storage::prepare(&mut c, db)?;
+    storage::wal(&c)?;
+    let mut stats = Stats {
+        phase: "refresh".into(),
+        engine: "folders".into(),
+        ..Stats::default()
+    };
+    let tx = c.transaction()?;
+    let rules: String = tx.query_row("SELECT rules FROM scan_config", [], |r| r.get(0))?;
+    let exclusions = Exclusions::new(db, &rules, None)?;
+    let mut jobs = vec![];
+    let mut unique = HashSet::new();
+    let roots = tx
+        .prepare("SELECT id,volume,name,file_id FROM entries WHERE parent IS NULL AND kind=1")?
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, Option<String>>(3)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut checked = HashSet::new();
+    for folder in folders {
+        control.checkpoint()?;
+        if !folder.is_absolute()
+            || folder
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+            || exclusions.contains(folder)
+        {
+            continue;
+        }
+        let target = crate::paths::key(&folder.to_string_lossy());
+        let Some((root_id, vol, root, identity)) = roots
+            .iter()
+            .find(|(_, _, root, _)| crate::paths::inside(&target, &crate::paths::key(root)))
+        else {
+            continue;
+        };
+        if checked.insert(*vol) {
+            let actual = Entry::stat(Path::new(root), root.clone())?;
+            if actual.kind != 1 || identity.is_some() && actual.fid != *identity {
+                return Err("Корневая папка изменилась. Проверьте подключение диска.".into());
+            }
+        }
+        // Directory trees can be created, replaced or removed faster than we
+        // consume events. Start at the closest *existing* indexed ancestor.
+        for path in folder.ancestors() {
+            let key = crate::paths::key(&path.to_string_lossy());
+            let (id, existing) = if key == crate::paths::key(root) {
+                (*root_id, PathBuf::from(root))
+            } else {
+                let Ok(actual) = Entry::stat(path, String::new()) else {
+                    continue;
+                };
+                if actual.kind != 1 {
+                    continue;
+                }
+                let id = if let Some(fid) = actual.fid.as_ref() {
+                    tx.prepare_cached(
+                        "SELECT id FROM entries WHERE volume=? AND file_id=? AND kind=1",
+                    )?
+                    .query_row(params![vol, fid], |r| r.get(0))
+                    .optional()?
+                } else {
+                    crate::search::resolve(&tx, &path.to_string_lossy()).ok()
+                };
+                let Some(id) = id else { continue };
+                let existing = Paths::default().path(&tx, id)?;
+                if crate::paths::key(&existing) != key {
+                    continue;
+                }
+                if actual.fid.is_none()
+                    && !tx.query_row(
+                        "SELECT kind=1 AND file_id IS NULL FROM entries WHERE id=?",
+                        [id],
+                        |r| r.get::<_, bool>(0),
+                    )?
+                {
+                    continue;
+                }
+                (id, PathBuf::from(existing))
+            };
+            if unique.insert(id) {
+                jobs.push(Job {
+                    id,
+                    volume: *vol,
+                    path: existing,
+                    recursive: false,
+                });
+            }
+            break;
+        }
+    }
+    let workers = jobs.len().clamp(1, 6);
+    apply_jobs(&tx, jobs, exclusions, workers, &mut stats, control, start)?;
+    control.checkpoint()?;
+    tx.commit()?;
+    stats.current.clear();
+    stats.phase = "complete".into();
+    control.report(&mut stats, start);
+    Ok(Some(stats))
+}
+
+/// Called from the file worker before it reports completion. The OS change is
+/// already committed, so keep its result separate from any index failure.
+pub fn after_files(db: &Path, folders: HashSet<PathBuf>, result: &mut serde_json::Value) {
+    use serde_json::json;
+    if folders.is_empty() {
+        return;
+    }
+    let folders: Vec<_> = folders.into_iter().collect();
+    match refresh_folders(db, &folders, &Control::default()) {
+        Ok(Some(stats)) if stats.errors == 0 => {
+            result["index_updated"] = json!(true);
+            result["index_elapsed_ms"] = json!(stats.elapsed_ms);
+            result["index_folders"] = json!(stats.visited);
+            result["refresh_recommended"] = json!(false);
+            return;
+        }
+        Ok(Some(_)) => result["index_error"] = json!("Часть папок недоступна для сверки."),
+        Ok(None) => (),
+        Err(e) => result["index_error"] = json!(e.to_string()),
+    }
+    // A scan may hold the writer for minutes. Persist the parents beside
+    // the DB so that even closing the application cannot lose the update.
+    let persist = || -> R<()> {
+        let dir = storage::sibling(db, ".updates");
+        fs::create_dir_all(&dir)?;
+        let mut tmp = tempfile::Builder::new()
+            .prefix("folders-")
+            .tempfile_in(&dir)?;
+        serde_json::to_writer(&mut tmp, &folders)?;
+        tmp.as_file().sync_all()?;
+        let name = tmp.path().with_extension("json");
+        tmp.persist_noclobber(name)?;
+        Ok(())
+    };
+    result["index_updated"] = json!(false);
+    result["refresh_recommended"] = json!(true);
+    match persist() {
+        Ok(()) => result["index_pending"] = json!(true),
+        Err(e) => {
+            result["index_error"] = json!(format!("Не удалось сохранить очередь изменений. {e}"))
+        }
+    }
+}
+
+/// Retire a request only after commit. Another process may have already
+/// handled it; replay is harmless because the source of truth is the disk.
+pub(crate) fn retry_pending(db: &Path, control: &Control) -> R<bool> {
+    let dir = storage::sibling(db, ".updates");
+    if !dir.is_dir() {
+        return Ok(false);
+    }
+    let mut pending = vec![];
+    let mut folders = HashSet::new();
+    for file in fs::read_dir(&dir)? {
+        let file = file?;
+        if !file.file_name().to_string_lossy().starts_with("folders-")
+            || file.path().extension().is_none_or(|x| x != "json")
+            || !file.file_type()?.is_file()
+        {
+            continue;
+        }
+        let file = file.path();
+        let bytes = match fs::read(&file) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            other => other?,
+        };
+        let batch: Vec<PathBuf> = serde_json::from_slice(&bytes)?;
+        folders.extend(batch);
+        pending.push(file);
+        if pending.len() >= 128 || folders.len() >= 4096 {
+            break;
+        }
+    }
+    if pending.is_empty() {
+        return Ok(false);
+    }
+    let folders: Vec<_> = folders.into_iter().collect();
+    let Some(stats) = refresh_folders(db, &folders, control)? else {
+        return Ok(true);
+    };
+    if stats.errors != 0 {
+        return Err("Не удалось прочитать изменённую папку.".into());
+    }
+    for file in pending {
+        if let Err(e) = fs::remove_file(file) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                return Err(e.into());
+            }
+        }
+    }
+    Ok(true)
+}
+
 pub fn refresh(db: &Path, settings: &Settings, force: bool, control: &Control) -> R<Stats> {
     reconcile(
         db,
@@ -568,43 +830,9 @@ pub(crate) fn reconcile(
             "Нет доступных папок для обновления. Проверьте подключение дисков и права.".into(),
         );
     }
-    // Process parents before journal jobs for descendants. If an ancestor
-    // changes, each subsequent job is checked again before applying results.
-    first_jobs.sort_by_key(|j| (j.recursive, j.path.components().count()));
-    let have_jobs = !first_jobs.is_empty();
-    let mut batch = Batch {
-        tx: &tx,
-        delta: Delta::default(),
-        stats: &mut stats,
-        control,
-        queue: VecDeque::new(),
-        queued: HashSet::new(),
-        start,
-        last: start,
-    };
-    for job in first_jobs {
-        batch.schedule(job)
-    }
-    if have_jobs {
-        let workers = if batch.stats.full == 0 {
-            workers.min(batch.queue.len().max(1))
-        } else {
-            workers
-        };
-        batch.stats.workers = workers;
-        let readers = Readers::new(workers, exclusions);
-        batch.process(&readers)?;
-    }
-    let changed = batch.stats.changed + batch.stats.removed > 0
-        || batch.delta.errors_changed
-        || !batch.delta.volumes.is_empty();
-    batch.delta.apply(&tx)?;
-    if changed {
-        tx.execute_batch(
-            "DELETE FROM change_log WHERE seq<=(SELECT max(seq)-10000 FROM change_log);
-            UPDATE index_meta SET revision=revision+1,changed_at=unixepoch() WHERE singleton=1;",
-        )?;
-    }
+    let changed = apply_jobs(
+        &tx, first_jobs, exclusions, workers, &mut stats, control, start,
+    )?;
     if changed || stats.full > 0 || flush {
         for (&v, &pos) in &positions {
             journal::store(&tx, v, pos)?;

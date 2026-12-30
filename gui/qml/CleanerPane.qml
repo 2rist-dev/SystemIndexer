@@ -174,7 +174,7 @@ Item {
             if(task==="maintenance_backup")notice="Копия готова · "+v.path
             if(task==="cleaner_exclude")notice=v.action==="include"?"Исключение снято":"Выбранное добавлено в исключения"
             if(task==="cleaner_apply"){tab=2;record={operation_id:v.operation_id};offset=0}
-            if(v.refresh_recommended && !app.indexBusy)app.runIndex("refresh")
+            app.observeFiles(v)
             if(visible){reload();notify(notice)}else app.tell(notice)
             return
         }

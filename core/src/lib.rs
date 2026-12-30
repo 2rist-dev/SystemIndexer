@@ -8,6 +8,7 @@ mod listing;
 mod mft;
 pub mod mcp;
 pub mod monitor;
+mod events;
 pub mod ntfs;
 mod paths;
 pub mod scan;

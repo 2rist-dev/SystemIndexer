@@ -47,7 +47,7 @@ pub fn run(
     }
     if mode == "file_operation" {
         let args: Value = serde_json::from_str(term)?;
-        return crate::file_ops::run(&args);
+        return crate::file_ops::run(path,&args);
     }
     if mode == "optimize" {
         let _guard = storage::Lease::writer(path)?;

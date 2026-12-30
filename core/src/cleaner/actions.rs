@@ -502,7 +502,14 @@ fn history(root: &Path, args: &Value) -> R<Value> {
 }
 
 #[cfg(windows)]
-fn apply(db: &Path, root: &Path, args: &Value, c: &Connection, ctl: &Control) -> R<Value> {
+fn apply(
+    db: &Path,
+    root: &Path,
+    args: &Value,
+    c: &Connection,
+    ctl: &Control,
+    folders: &mut HashSet<PathBuf>,
+) -> R<Value> {
     let mut p = preview(db, c, args, true, ctl)?;
     if !check_token(args, p["preview_token"].as_str().unwrap(), "quarantine")? {
         return Ok(p);
@@ -552,6 +559,9 @@ fn apply(db: &Path, root: &Path, args: &Value, c: &Connection, ctl: &Control) ->
         };
         match go() {
             Ok(()) => {
+                if let Some(dir) = row["path"].as_str().and_then(|s| Path::new(s).parent()) {
+                    folders.insert(dir.to_owned());
+                }
                 row["state"] = json!("quarantined");
                 row["moved_at"] = json!(monitor::now());
                 stats.files += 1;
@@ -621,7 +631,13 @@ fn verify_item(dir: &Path, row: &Value, purge: bool, mutate: bool, ctl: &Control
 }
 
 #[cfg(windows)]
-fn from_vault(root: &Path, args: &Value, purge: bool, ctl: &Control) -> R<Value> {
+fn from_vault(
+    root: &Path,
+    args: &Value,
+    purge: bool,
+    ctl: &Control,
+    folders: &mut HashSet<PathBuf>,
+) -> R<Value> {
     let ids = selected(args)?;
     let dir = root.join(operation(args)?);
     let _pin = Directory::open(&dir, false)?;
@@ -691,6 +707,11 @@ fn from_vault(root: &Path, args: &Value, purge: bool, ctl: &Control) -> R<Value>
         };
         match go() {
             Ok(()) => {
+                if !purge {
+                    if let Some(dir) = r["path"].as_str().and_then(|s| Path::new(s).parent()) {
+                        folders.insert(dir.to_owned());
+                    }
+                }
                 r["state"] = json!(if purge { "purged" } else { "restored" });
                 r["processed_at"] = json!(monitor::now());
                 stats.files += 1;
@@ -849,14 +870,25 @@ pub fn dispatch(db: &Path, method: &str, args: &Value, full: bool, ctl: &Control
         } else {
             None
         };
-        match method {
-            "cleaner_apply" => apply(&db, &root, args, &c, ctl),
+        let mut folders = HashSet::new();
+        let response = match method {
+            "cleaner_apply" => apply(&db, &root, args, &c, ctl, &mut folders),
             "cleaner_exclude" => exclude(&db, &root, args, &c),
             "cleaner_restore" | "cleaner_purge" => {
-                from_vault(&root, args, method == "cleaner_purge", ctl)
+                from_vault(&root, args, method == "cleaner_purge", ctl, &mut folders)
             }
             _ => unreachable!(),
+        };
+        // Drop the read transaction before switching to the SQLite writer.
+        // Reconcile even a partially completed, cancelled batch.
+        drop(c);
+        let mut update = json!({});
+        crate::sync::after_files(&db, folders, &mut update);
+        let mut result = response?;
+        if let Some(obj) = result.as_object_mut() {
+            obj.extend(update.as_object().unwrap().clone());
         }
+        Ok(result)
     }
     #[cfg(not(windows))]
     Err("Карантин доступен в Windows".into())

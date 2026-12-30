@@ -174,7 +174,8 @@ Flickable {
             ColumnLayout {
                 spacing:3
                 Section {text:"Автоматическое обновление"}
-                Hint { text:"При запуске и во время работы. На NTFS программа читает журнал USN, на других дисках периодически сверяет папки." }
+                Hint { text:pane.app.state.external?"Уведомления Windows обрабатывает другой процесс SystemIndexer.":
+                    "Уведомления Windows · "+(pane.app.state.live_roots||0)+" из "+(pane.app.summary.rows||[]).length+" корней. Для сверки используются журнал USN или обход папок." }
             }
             Choice {
                 objectName:"interval"

@@ -9,6 +9,10 @@ cxx-qt-lib = { version = "0.7.3", features = ["qt_gui", "qt_qml"] }
 rusqlite = { version = "0.44", features = ["bundled", "hooks"] }
 serde_json = "1"
 system-indexer = { path = "../core" }
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation","Win32_Security","Win32_Storage_FileSystem","Win32_System_Registry","Win32_Security_Cryptography"] }
+[dev-dependencies]
+tempfile = "3"
 [build-dependencies]
 cc = "1"
 cxx-qt-build = "0.7"

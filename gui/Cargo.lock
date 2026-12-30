@@ -714,6 +714,8 @@ dependencies = [
  "rusqlite",
  "serde_json",
  "system-indexer",
+ "tempfile",
+ "windows-sys",
 ]
 
 [[package]]

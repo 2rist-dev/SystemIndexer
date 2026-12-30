@@ -66,7 +66,7 @@ type Job = Box<dyn FnOnce() + Send + 'static>;
 fn submit(worker: usize, job: Job) -> bool {
     static LANES: std::sync::OnceLock<Vec<mpsc::SyncSender<Job>>> = std::sync::OnceLock::new();
     let lanes = LANES.get_or_init(|| {
-        (0..4)
+        (0..6)
             .map(|_| {
                 let (tx, rx) = mpsc::sync_channel::<Job>(8);
                 std::thread::spawn(move || {
@@ -125,6 +125,7 @@ fn dispatch(watcher: &Watcher, action: &str, config: &str) -> R<()> {
             );
             return Ok(());
         }
+        "observe" => return watcher.observe(),
         "resume-control" => return watcher.control("resume"),
         "scan" => Task::Scan,
         "resume" => Task::Resume,
@@ -350,6 +351,8 @@ impl ffi::Backend {
         let term = term.to_string();
         let worker = match mode.as_str() {
             "treemap" => 1,
+            "file_operation" => 4,
+            "registry" => 5,
             "overview" | "summary" => 2,
             op if op.starts_with("cleaner_") || op.starts_with("maintenance_") => 3,
             _ => 0,
@@ -370,7 +373,7 @@ impl ffi::Backend {
                         &mode,
                         &term,
                         offset.max(0) as usize,
-                        limit.clamp(1, 1000) as usize,
+                        limit.clamp(1, 1200) as usize,
                         flag.clone(),
                     )
                 };

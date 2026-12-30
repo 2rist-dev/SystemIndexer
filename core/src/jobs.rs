@@ -243,6 +243,7 @@ pub(crate) fn perform(db: &Path, full: bool, name: &str, args: &Value, ctl: &Con
         return crate::cleaner::dispatch(db, name, args, full, ctl);
     }
     match name {
+        "refresh_paths" if full => return crate::mcp::refresh_paths(db, args, ctl),
         "refresh_index" if full => {
             return Ok(sync::refresh(
                 db,

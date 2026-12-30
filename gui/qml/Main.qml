@@ -136,7 +136,9 @@ ApplicationWindow {
     property int selectionCount: Object.keys(selected).length
     property var menuData: ({})
     property var fileClipboard: ({paths:[],cut:false})
-    property var fileCallback: null
+    property bool liveReload: false
+    property bool liveRead: false
+    property bool pendingFileRefresh: false
     property var fileTrashPaths: []
     property string fileDialogKind: ""
     property string fileDialogPath: ""
@@ -150,13 +152,12 @@ ApplicationWindow {
     property string matchType: ""
     property bool filtered: kind>=0 || !!ext || !!minMB || !!maxMB || !!within || !!matchType
     property bool stale: false
-    property bool pendingFileRefresh: false
     property bool autoEnabled: prefs.autoUpdate
     property bool indexBusy: !!state.busy && (!state.auto || !!state.paused || !!state.stats && (state.stats.elapsed_ms>=150 || state.stats.phase==="prepare"))
     property bool paused: !!state.paused
     property bool autoWatching: hasDb && autoEnabled && !indexError && !paused
     property string activity: indexError ? "Требует внимания" : paused ? "На паузе" :
-        indexBusy ? phaseText(state.stats.phase) : !hasDb ? "Нет индекса" : state.external ? "В другом процессе" :
+        indexBusy ? phaseText(state.stats.phase) : pendingFileRefresh || state.pending_files ? "Сверка файлов в очереди" : !hasDb ? "Нет индекса" : state.external ? "В другом процессе" :
         autoEnabled ? "Отслеживание включено" : "Автообновление выкл."
     readonly property bool listing: ["tree","search","changes","errors","sizes","empty","duplicate_candidates","verified_duplicates","tools"].indexOf(mode)!==-1
     readonly property int rowHeight: prefs.compact ? 32 : 41
@@ -284,17 +285,7 @@ ApplicationWindow {
         stopCountdown()
         if(action==="scan" && !roots.trim()) {indexError="Выберите диск или добавьте папку.";return}
         var e=backend.control(action,settingsData())
-        if(e){
-            // A file action must not lose its refresh when another index task
-            // is writing the database. Defer it until that task completes.
-            if(action==="refresh" && String(e).indexOf("Операция уже выполняется")>=0){
-                pendingFileRefresh=true
-                indexError=""
-                return
-            }
-            indexError=e;return
-        }
-        if(action==="refresh")pendingFileRefresh=false
+        if(e){indexError=e;return}
         if(action==="scan" || action==="resume") {
             prefs.savedRoots=roots
             prefs.exclusions=exclusions
@@ -318,12 +309,11 @@ ApplicationWindow {
             if(manual) tell("Индекс обновлён")
         }
         if(finished && next.cancelled && !next.auto)tell("Операция отменена")
-        if(finished && pendingFileRefresh && !next.busy){
-            // The writer is closed now, so the deferred refresh can run
-            // against the just-completed file operation safely.
-            runIndex("refresh")
+        if (pendingFileRefresh && !next.busy && !next.pending_files && !next.error) {
+            pendingFileRefresh=false
+            if (hasDb) liveReload=true
         }
-        var newGeneration=String(info.revision_time||0)
+        var newGeneration=String(info.generation||info.revision_time||0)
         var replaced=!!generation && newGeneration!==generation
         var changed=revision>=0 && info.revision!==revision
         revision=info.revision===undefined ? -1 : info.revision
@@ -332,17 +322,38 @@ ApplicationWindow {
         hasDb=!!info.exists
         if(!hasDb)return
         if(replaced || newlyReady || manual && !next.cancelled && !next.error && (next.task==="scan" || next.task==="resume")){
-            history=[];future=[];ancestors=[];scrollMemory=({});parentId=null
+            history=[];future=[];ancestors=[];scrollMemory=({});parentId=null;baseOffset=0;rows=[];fileClipboard={paths:[],cut:false}
             requestedAddress="";pathText="";clearSelection();restoreY=0
             if(mode==="scan")go("overview")
         }
         if(changed || replaced || manual || newlyReady){
             loadSummary()
-            if(mode==="overview" || mode==="changes" || mode==="tree" || mode==="search" || mode==="sizes") {
-                if(!busy && !searchDelay.running && !selectionCount && results.atStart && !rowMenu.visible)request(false)
-                else stale=true
+            if(mode==="overview" || mode==="changes" || mode==="tree" || mode==="search" || mode==="sizes" || mode==="errors") {
+                liveReload=true
             } else if(listing) stale=true
         }
+        reloadWhenReady()
+    }
+    function observeFiles(v) {
+        if(v.index_updated===undefined && !v.refresh_recommended)return
+        var e=backend.control("observe","{}")
+        if(e)indexError=e
+        if(v.index_error)indexError=v.index_error
+        if(v.index_pending)pendingFileRefresh=true
+        if(v.index_updated) {
+            loadSummary()
+            mapKey=""
+            if(listing || mode==="overview") {
+                if(mode==="verified_duplicates")stale=true
+                else {liveReload=true;reloadWhenReady()}
+            }
+        }
+    }
+    function reloadWhenReady() {
+        if(!liveReload || busy || searchDelay.running || rowMenu.visible || fileDialog.visible || fileConfirm.visible ||
+                results.moving || fileBusy || !hasDb)return
+        liveReload=false
+        if(listing || mode==="overview")request(false,false,"",true)
     }
     function loadSummary() {
         if(!hasDb)return
@@ -399,6 +410,7 @@ ApplicationWindow {
         if(mode==="tree")rememberScroll()
         searchDelay.stop();backend.cancelRead();mapReader.cancelRead()
         busy=false;readingMore=false;hasMore=false;mapBusy=false
+        liveReload=false;liveRead=false
         if(page!==mode){rows=[];baseOffset=0}
         mode=page;offset=0;restoreY=0
         query.text="";requestedAddress="";showFilters=false;clearFilters()
@@ -408,12 +420,16 @@ ApplicationWindow {
         win.contentItem.forceActiveFocus()
         request(false)
     }
-    function request(more,backwards,explicitJob) {
+    function request(more,backwards,explicitJob,live) {
         if(!hasDb || !ready)return
         if(!explicitJob && !listing && mode!=="overview")return
         if(!explicitJob && mode==="verified_duplicates")return
         if(more && (busy||searchDelay.running||(!backwards&&!hasMore)||backwards&&baseOffset===0))return
-        if(!more){
+        liveRead=!!live
+        if(liveRead){
+            offset=baseOffset
+        }else if(!more){
+            liveReload=false
             backend.cancelRead();busy=false
             if(!explicitJob && restoreY<=0)offset=0
             if(!explicitJob && !stale)clearSelection()
@@ -427,7 +443,8 @@ ApplicationWindow {
         if(more)offset=backwards ? Math.max(0,baseOffset-pageSize) : baseOffset+rows.length
         job=explicitJob || (mode==="overview" ? "sizes" : mode)
         busy=true
-        backend.start(job,JSON.stringify(args),offset,mode==="overview"?7:pageSize)
+        var limit=liveRead ? Math.max(pageSize,rows.length) : pageSize
+        backend.start(job,JSON.stringify(args),offset,mode==="overview"?7:limit)
         if(!more && !explicitJob)requestMap(args)
     }
     function requestMap(args) {
@@ -436,7 +453,7 @@ ApplicationWindow {
             mapBusy=false;mapRows=[];mapKey=""
             return
         }
-        var key=JSON.stringify({mode:mode,args:args||{},revision:revision})
+        var key=JSON.stringify({mode:mode,args:args||{},revision:revision,generation:generation})
         if(key===mapKey && (mapBusy || mapRows.length))return
         mapKey=key
         mapReader.cancelRead()
@@ -461,8 +478,28 @@ ApplicationWindow {
         message=v.summary || ""
         var incoming=v.rows||[]
         var keep=results.contentY
-        var nextY=restoreY
-        if(readingMore){
+        var nextY=liveRead?keep:restoreY
+        if(liveRead){
+            liveRead=false
+            hasMore=!!v.has_more
+            if(!incoming.length && baseOffset>0){
+                offset=Math.max(0,baseOffset-pageSize);baseOffset=offset
+                request(false,false,"",true)
+                return
+            }
+            var identical=JSON.stringify(rows)===JSON.stringify(incoming)
+            if(!identical) {
+                var selectedNow=Object.assign({},selected)
+                var byPath={}
+                incoming.forEach(function(r){byPath[r.path]=r.id})
+                rows.forEach(function(r){
+                    if(selectedNow[r.path] && byPath[r.path]!==r.id)delete selectedNow[r.path]
+                })
+                selected=selectedNow
+                rows=incoming
+            }
+            if(identical && (job!=="tree" || (pathText===v.address && parentId===v.parent)))return
+        }else if(readingMore){
             if(prepend){
                 var all=incoming.concat(rows)
                 hasMore=hasMore||all.length>1200
@@ -511,7 +548,7 @@ ApplicationWindow {
             if(direction!==1)future=direction===-1?future.concat([parentId]):[]
         }else{history=[];future=[]}
         mode="tree";searchDelay.stop();query.text="";clearFilters()
-        showFilters=false;clearSelection();rows=[];mapRows=[]
+        showFilters=false;clearSelection();rows=[];mapRows=[];baseOffset=0
         parentId=id;requestedAddress=address || ""
         if(!requestedAddress)restoreScroll()
         else{restoreY=0;offset=0}
@@ -561,7 +598,7 @@ ApplicationWindow {
     function copySelection(){copyText(Object.keys(selected).join("\n"))}
     function operationTarget() {
         if (mode==="tree" && pathText) return pathText
-        if (menuData && menuData.kind===1 && menuData.path) return menuData.path
+        if (mode==="tree") return ""
         var paths=Object.keys(selected)
         var value=paths.length ? paths[0] : ""
         if (!value) return ""
@@ -570,7 +607,6 @@ ApplicationWindow {
     }
     function selectedFilePaths() {
         var paths=Object.keys(selected)
-        if (!paths.length && menuData && menuData.path) paths=[menuData.path]
         return paths
     }
     function copyFiles(cut) {
@@ -579,26 +615,27 @@ ApplicationWindow {
         fileClipboard={paths:paths,cut:!!cut}
         tell(cut ? "Объекты вырезаны · выберите папку и нажмите «Вставить»" : "Объекты скопированы · выберите папку и нажмите «Вставить»")
     }
-    function startFileOperation(payload, callback) {
+    function startFileOperation(payload) {
         if (fileBusy) return
-        fileCallback=callback||null; fileBusy=true
+        fileBusy=true
         fileOps.start("file_operation",JSON.stringify(payload),0,1)
     }
     function finishFileOperation(v) {
         fileBusy=false
-        if (v.error) { tell(v.error); return }
-        if (fileCallback) { var f=fileCallback; fileCallback=null; f(v); return }
-        tell("Операция завершена"); runIndex("refresh"); refresh()
+        if(v.index_updated!==undefined)clearSelection()
+        observeFiles(v)
+        if(v.error){tell(v.error);return}
+        if(v.cut)fileClipboard={paths:[],cut:false}
+        var text=v.op==="paste"?(v.cut?"Перемещено объектов · ":"Скопировано объектов · ")+number(v.count):
+            v.op==="mkdir"?"Папка создана":v.op==="rename"?"Имя изменено":"Перемещено в корзину · "+number(v.count)
+        if(v.index_pending)text+="  ·  Ожидает обновления базы"
+        tell(text)
     }
-    function pasteFiles() {
+    function pasteFiles(target) {
         if (!fileClipboard.paths.length) { tell("Буфер файлов пуст"); return }
-        var destination=operationTarget()
+        var destination=target||operationTarget()
         if (!destination) { tell("Откройте папку назначения в проводнике"); return }
-        startFileOperation({op:"paste",sources:fileClipboard.paths,destination:destination,cut:fileClipboard.cut},function(v){
-            tell((v.cut?"Перемещено объектов: ":"Скопировано объектов: ")+number(v.count))
-            if (v.cut) fileClipboard={paths:[],cut:false}
-            runIndex("refresh"); refresh()
-        })
+        startFileOperation({op:"paste",sources:fileClipboard.paths,destination:destination,cut:fileClipboard.cut})
     }
     function trashFiles() {
         var paths=selectedFilePaths()
@@ -609,7 +646,7 @@ ApplicationWindow {
         var paths=selectedFilePaths()
         if (paths.length!==1) { tell("Для переименования выберите один объект"); return }
         fileDialogKind="rename"; fileDialogPath=paths[0]
-        fileDialogName=String(menuData.name || paths[0].substring(Math.max(paths[0].lastIndexOf("\\"),paths[0].lastIndexOf("/"))+1))
+        fileDialogName=String(paths[0].substring(Math.max(paths[0].lastIndexOf("\\"),paths[0].lastIndexOf("/"))+1))
         fileDialog.open()
     }
     function createFolder() {
@@ -649,7 +686,7 @@ ApplicationWindow {
         interval: 1000; repeat: true
         onTriggered: {if(--win.firstRunSeconds===0)win.runIndex("scan")}
     }
-    Timer { interval: win.indexBusy ? 210 : 520; running: win.ready;repeat: true;onTriggered:win.updateState() }
+    Timer { interval: win.indexBusy || win.pendingFileRefresh || win.liveReload || win.autoWatching ? 180 : 520; running: win.ready;repeat: true;onTriggered:win.updateState() }
     Timer {
         interval: 20
         repeat: true
@@ -667,7 +704,7 @@ ApplicationWindow {
                 if(win.mapBusy && (s=mapReader.poll())){
                     win.mapBusy=false
                     var map=JSON.parse(s)
-                    if(!map.error && win.mapVisible)win.mapRows=map.rows||[]
+                    if(!map.error && win.mapVisible && JSON.stringify(win.mapRows)!==JSON.stringify(map.rows||[]))win.mapRows=map.rows||[]
                     else if(map.error)win.tell(map.error)
                 }
                 if(win.fileBusy && (s=fileOps.poll()))win.finishFileOperation(JSON.parse(s))
@@ -684,7 +721,7 @@ ApplicationWindow {
     Shortcut { sequence: "Alt+Right"; onActivated: win.forward() }
     Shortcut { sequence: "Alt+Up"; onActivated: win.up() }
     Shortcut { sequence: "F5"; onActivated: win.refresh() }
-    Shortcut { sequence: "Escape"; enabled: !confirm.visible && !rowMenu.visible && !cleaner.dialogOpen;onActivated: win.onEscapeKey() }
+    Shortcut { sequence: "Escape"; enabled: !confirm.visible && !rowMenu.visible && !fileConfirm.visible && !fileDialog.visible && !cleaner.dialogOpen;onActivated: win.onEscapeKey() }
     FileDialog {
         id: exportDialog
         fileMode: FileDialog.SaveFile
@@ -714,7 +751,7 @@ ApplicationWindow {
         MenuSeparator {}
         ItemAction { text: "Копировать объект";enabled:win.menuData.action!=="removed";onTriggered:win.copyFiles(false) }
         ItemAction { text: "Вырезать объект";enabled:win.menuData.action!=="removed";onTriggered:win.copyFiles(true) }
-        ItemAction { text: "Вставить сюда";enabled:win.fileClipboard.paths.length>0 && win.menuData.kind===1;onTriggered:win.pasteFiles() }
+        ItemAction { text: "Вставить сюда";enabled:win.fileClipboard.paths.length>0 && win.menuData.kind===1;onTriggered:win.pasteFiles(win.menuData.path) }
         ItemAction { text: "Переименовать";enabled:win.menuData.action!=="removed";onTriggered:win.renameFile() }
         ItemAction { text: "Отправить в корзину";enabled:win.menuData.action!=="removed";onTriggered:win.trashFiles() }
         ItemAction { text:"Копировать прежний путь";visible:!!win.menuData.previous_path;height:visible ? 37 : 0;onTriggered:win.copyText(win.menuData.previous_path) }
@@ -756,10 +793,10 @@ ApplicationWindow {
         contentItem: ColumnLayout {
             spacing: 16
             UiText { Layout.fillWidth:true; text:"Выбранные объекты будут перемещены в Корзину Windows. Их можно будет восстановить стандартными средствами Windows."; wrapMode:Text.WordWrap;color:win.muted }
-            UiText { Layout.fillWidth:true; text:win.number(win.fileTrashPaths.length)+" объекта(ов)"; color:win.ink; font.weight:Font.DemiBold }
+            UiText { Layout.fillWidth:true; text:win.fileTrashPaths.length===1?win.fileTrashPaths[0]:"Выбрано объектов · "+win.number(win.fileTrashPaths.length); elide:Text.ElideMiddle; color:win.ink; font.weight:Font.DemiBold }
             RowLayout { Layout.alignment:Qt.AlignRight
                 FlatButton { text:"Отмена";onClicked:fileConfirm.close() }
-                FlatButton { text:"В корзину";glyph:"trash";danger:true;onClicked:{fileConfirm.close();win.startFileOperation({op:"trash",paths:win.fileTrashPaths})} }
+                FlatButton { objectName:"trash-yes";text:"В корзину";glyph:"trash";danger:true;onClicked:{fileConfirm.close();win.startFileOperation({op:"trash",paths:win.fileTrashPaths})} }
             }
         }
     }
@@ -775,7 +812,7 @@ ApplicationWindow {
         contentItem: ColumnLayout {
             spacing:14
             UiText { Layout.fillWidth:true;color:win.muted;wrapMode:Text.WordWrap;text:fileDialogKind==="rename"?"Новое имя объекта":"Папка будет создана в текущем расположении" }
-            Field { id:fileName; Layout.fillWidth:true; text:win.fileDialogName; onTextChanged:win.fileDialogName=text; Keys.onReturnPressed:win.commitFileDialog() }
+            Field { id:fileName; objectName:"item-name"; Layout.fillWidth:true; text:win.fileDialogName; onTextChanged:win.fileDialogName=text; Keys.onReturnPressed:win.commitFileDialog() }
             RowLayout { Layout.alignment:Qt.AlignRight
                 FlatButton { text:"Отмена";onClicked:fileDialog.close() }
                 FlatButton { text:fileDialogKind==="rename"?"Переименовать":"Создать";primary:true;onClicked:win.commitFileDialog() }

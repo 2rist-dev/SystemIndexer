@@ -73,6 +73,8 @@ pub fn tools(full: bool) -> Vec<Value> {
             tool("backup_database","Save a consistent, timestamped SQLite snapshot next to this index.",json!({"include_volumes":{"type":"boolean"}}),&[],true,false),
             tool("refresh_index","Queue a background update of the indexed roots. Set full=true to recheck all directories. Poll index_status for progress.",
                 json!({"full":{"type":"boolean","default":false}}),&[],true,true),
+            tool("refresh_paths","Reconcile the parent folders of up to 200 changed paths and commit before returning. Include both old and new paths for moves. Does not advance the NTFS journal. Use start_job for large directory trees.",
+                json!({"paths":{"type":"array","minItems":1,"maxItems":200,"items":{"type":"string","minLength":1,"maxLength":32767}}}),&["paths"],true,false),
             tool("control_refresh","Pause, resume or cancel the current update started in this server.",
                 json!({"action":{"type":"string","enum":["pause","resume","cancel"]}}),&["action"],true,false),
             tool("maintain_database","Run explicit SQLite maintenance. analyze and optimize are safe, wal_checkpoint reduces WAL, integrity_check validates the file, vacuum is manual and may need free disk space.",
@@ -146,6 +148,7 @@ pub fn tools(full: bool) -> Vec<Value> {
         }
         operations.extend([
             "refresh_index",
+            "refresh_paths",
             "maintain_database",
             "backup_database",
             "migrate_database",
@@ -358,6 +361,52 @@ impl Drop for Subscriptions {
     }
 }
 
+pub(crate) fn refresh_paths(db: &Path, args: &Value, control: &crate::scan::Control) -> R<Value> {
+    use crate::paths;
+    let c = storage::read(db)?;
+    let mut q = c.prepare("SELECT root FROM volumes")?;
+    let roots = q
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let rules: String = c.query_row("SELECT rules FROM scan_config", [], |r| r.get(0))?;
+    let skip = paths::Exclusions::new(db, &rules, None)?;
+    let mut folders = std::collections::HashSet::new();
+    let input = args["paths"]
+        .as_array()
+        .filter(|it| !it.is_empty() && it.len() <= 200)
+        .ok_or("Укажите от 1 до 200 путей")?;
+    for value in input {
+        let raw = value.as_str().ok_or("Укажите строку пути")?;
+        let path = Path::new(raw);
+        let key = paths::key(raw);
+        if !path.is_absolute()
+            || path
+                .components()
+                .any(|p| matches!(p, std::path::Component::ParentDir))
+            || skip.contains(path)
+            || !roots
+                .iter()
+                .any(|r| paths::inside(&key, &paths::key(r)) && paths::key(r) != key)
+        {
+            return Err("Укажите абсолютный путь объекта внутри индексируемой папки без исключений и переходов вверх.".into());
+        }
+        folders.insert(
+            path.parent()
+                .ok_or("У объекта отсутствует родительская папка")?
+                .to_owned(),
+        );
+    }
+    drop(q);
+    drop(c);
+    let targets: Vec<_> = folders.into_iter().collect();
+    let stats = crate::sync::refresh_folders(db, &targets, control)?
+        .ok_or("База занята. Повторите сверку после завершения записи.")?;
+    let mut result = stats.value();
+    result["generation"] = json!(search::generation(&storage::read(db)?)?);
+    result["requested"] = json!(input.len());
+    Ok(result)
+}
+
 struct Session {
     jobs: crate::jobs::Jobs,
     subscriptions: Subscriptions,
@@ -433,6 +482,13 @@ impl Session {
             }
             "query_sql" => return sql::execute(&self.path, args, false, limit),
             "execute_sql" if self.full => return sql::execute(&self.path, args, true, limit),
+            "refresh_paths" if self.full => {
+                let result = refresh_paths(&self.path, args, &crate::scan::Control::default())?;
+                if let Some(w) = &self.watcher {
+                    let _ = w.observe();
+                }
+                return Ok(result);
+            }
             "refresh_index" if self.full => {
                 self.watcher.as_ref().unwrap().request(Request::refresh(
                     Settings::default(),

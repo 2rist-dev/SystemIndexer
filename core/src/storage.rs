@@ -38,7 +38,7 @@ pub struct Lease {
     _lock: File,
 }
 impl Lease {
-    fn acquire(path: &Path, suffix: &str) -> R<Self> {
+    fn acquire(path: &Path, suffix: &str) -> R<Option<Self>> {
         let file = File::options()
             .read(true)
             .write(true)
@@ -46,18 +46,20 @@ impl Lease {
             .truncate(false)
             .open(sibling(path, suffix))?;
         match file.try_lock() {
-            Ok(()) => Ok(Self { _lock: file }),
-            Err(std::fs::TryLockError::WouldBlock) => {
-                Err("База уже обновляется другим процессом".into())
-            }
+            Ok(()) => Ok(Some(Self { _lock: file })),
+            Err(std::fs::TryLockError::WouldBlock) => Ok(None),
             Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
         }
     }
     pub fn writer(path: &Path) -> R<Self> {
+        Self::try_writer(path)?.ok_or_else(|| "База уже обновляется другим процессом".into())
+    }
+    pub(crate) fn try_writer(path: &Path) -> R<Option<Self>> {
         Self::acquire(path, ".writer.lock")
     }
     pub fn monitor(path: &Path) -> R<Self> {
-        Self::acquire(path, ".watch.lock")
+        Self::acquire(path, ".watch.lock")?
+            .ok_or_else(|| "База уже обновляется другим процессом".into())
     }
 }
 

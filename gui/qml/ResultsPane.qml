@@ -22,6 +22,7 @@ Item {
     readonly property real effectiveName:errors?Math.min(body.width*0.28,230):nameWidth
     readonly property bool showPath:!tree || scope
     readonly property int entryHeight:app.rowHeight
+    readonly property bool moving:list.moving || changing
     readonly property bool atStart:list.contentY-list.originY<2 && app.baseOffset===0
     readonly property real contentY:list.contentY-list.originY
     readonly property int picked:app.selectionCount
@@ -51,7 +52,18 @@ Item {
     }
     function key(event){
         var r=activeRow()
-        if(event.matches(StandardKey.Copy)){
+        if(tree && (event.matches(StandardKey.Copy) || event.matches(StandardKey.Cut) ||
+            event.matches(StandardKey.Paste) || event.key===Qt.Key_F2 || event.key===Qt.Key_Delete && !event.modifiers ||
+            event.key===Qt.Key_N && event.modifiers===(Qt.ControlModifier|Qt.ShiftModifier))){
+            event.accepted=true
+            if(app.fileBusy)return
+            if(event.matches(StandardKey.Paste)){app.pasteFiles();return}
+            if(event.key===Qt.Key_N){app.createFolder();return}
+            if(!picked && r)app.pick(r,false)
+            if(event.key===Qt.Key_Delete)app.trashFiles()
+            else if(event.key===Qt.Key_F2)app.renameFile()
+            else app.copyFiles(event.matches(StandardKey.Cut))
+        }else if(event.matches(StandardKey.Copy) || tree && event.key===Qt.Key_C && event.modifiers===(Qt.ControlModifier|Qt.ShiftModifier)){
             if(picked)app.copySelection()
             else if(r)app.copyText(r.path)
             event.accepted=true
@@ -135,13 +147,13 @@ Item {
             FlatButton {
                 objectName:"stop-query"
                 visible:pane.app.busy&&!pane.app.readingMore
-                text:pane.small?"":"Остановить";hint:"Остановить запрос";glyph:"close";subtle:true
+                text:body.width<890?"":"Остановить";hint:"Остановить запрос";glyph:"close";subtle:true
                 onClicked:pane.app.cancelQuery()
             }
             FlatButton {
                 objectName:"export"
                 glyph:"export"
-                text:pane.small?"":"Экспорт"
+                text:body.width<890?"":"Экспорт"
                 hint:"Сохранить загруженные строки в CSV или JSON"
                 enabled:!pane.app.busy && !!pane.app.rows.length
                 onClicked:pane.app.exportCurrent()
@@ -217,13 +229,14 @@ Item {
         RowLayout {
             Layout.fillWidth:true
             visible:pane.tree
+            enabled:!pane.app.fileBusy
             spacing:6
-            FlatButton {text:pane.small?"":"Копировать";glyph:"copy";hint:"Копировать выбранные объекты";enabled:pane.picked>0;onClicked:pane.app.copyFiles(false)}
-            FlatButton {text:pane.small?"":"Вырезать";glyph:"cut";hint:"Переместить выбранные объекты";enabled:pane.picked>0;onClicked:pane.app.copyFiles(true)}
-            FlatButton {text:pane.small?"":"Вставить";glyph:"paste";hint:"Вставить в текущую папку";enabled:pane.app.fileClipboard.paths.length>0;onClicked:pane.app.pasteFiles()}
-            FlatButton {text:pane.small?"":"Новая папка";glyph:"folder-add";hint:"Создать папку в текущем расположении";onClicked:pane.app.createFolder()}
-            FlatButton {text:pane.small?"":"Переименовать";glyph:"edit";hint:"Переименовать один выбранный объект";enabled:pane.picked===1;onClicked:pane.app.renameFile()}
-            FlatButton {text:pane.small?"":"В корзину";glyph:"trash";danger:true;hint:"Переместить выбранные объекты в Корзину Windows";enabled:pane.picked>0;onClicked:pane.app.trashFiles()}
+            FlatButton {objectName:"file-copy";text:body.width<890?"":"Копировать";glyph:"copy";hint:"Копировать выбранные объекты  ·  Ctrl + C";enabled:pane.picked>0;onClicked:pane.app.copyFiles(false)}
+            FlatButton {objectName:"file-cut";text:body.width<890?"":"Вырезать";glyph:"cut";hint:"Переместить выбранные объекты  ·  Ctrl + X";enabled:pane.picked>0;onClicked:pane.app.copyFiles(true)}
+            FlatButton {objectName:"file-paste";text:body.width<890?"":"Вставить";glyph:"paste";hint:"Вставить в текущую папку  ·  Ctrl + V";enabled:!!pane.app.pathText&&pane.app.fileClipboard.paths.length>0;onClicked:pane.app.pasteFiles()}
+            FlatButton {objectName:"file-mkdir";text:body.width<890?"":"Новая папка";glyph:"folder-add";hint:"Создать папку в текущем расположении  ·  Ctrl + Shift + N";enabled:!!pane.app.pathText;onClicked:pane.app.createFolder()}
+            FlatButton {objectName:"file-rename";text:body.width<890?"":"Переименовать";glyph:"edit";hint:"Переименовать один выбранный объект  ·  F2";enabled:pane.picked===1;onClicked:pane.app.renameFile()}
+            FlatButton {objectName:"file-trash";text:body.width<890?"":"В корзину";glyph:"trash";danger:true;hint:"Переместить выбранные объекты в Корзину Windows  ·  Delete";enabled:pane.picked>0;onClicked:pane.app.trashFiles()}
             Item {Layout.fillWidth:true}
             UiText {visible:pane.app.fileBusy;text:"Выполняется…";color:pane.app.muted;font.pixelSize:12}
         }
@@ -434,8 +447,8 @@ Item {
             spacing:6
             visible:pane.app.rows.length>0
             FlatButton {
-                glyph:"copy";text:pane.picked?"Копировать ("+pane.picked+")":"Копировать путь"
-                hint:"Копировать выбранные пути  ·  Ctrl + C"
+                glyph:"copy";text:pane.picked>1?"Копировать пути ("+pane.picked+")":"Копировать путь"
+                hint:"Копировать выбранные пути  ·  "+(pane.tree?"Ctrl + Shift + C":"Ctrl + C")
                 enabled:pane.picked>0
                 objectName:"copy-selection"
                 onClicked:pane.app.copySelection()

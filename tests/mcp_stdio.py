@@ -132,6 +132,16 @@ def run(exe):
             assert not c.call('search_files',name='тест')['rows']
             c.call('execute_sql',sql='UPDATE entries SET parent=99999999 WHERE id=?',params=[row['id']],bad=True)
             assert c.call('get_entry',id=row['id'])['path']==str(f)
+            fresh=folder/'точечно.txt'
+            fresh.write_bytes(b'123456')
+            done=c.call('refresh_paths',paths=[str(fresh),str(fresh)])
+            assert done['visited']==1 and done['full']==0 and done['requested']==2,done
+            assert c.call('get_entry',path=str(fresh))['bytes']==6
+            fresh.unlink()
+            assert c.call('refresh_paths',paths=[str(fresh)])['removed']==1
+            assert not c.call('search_files',name='точечно')['rows']
+            c.call('refresh_paths',paths=[str(folder.parent/'outside')],bad=True)
+            c.call('refresh_paths',paths=['../relative'],bad=True)
             file2=folder/'newfile.dat'
             file2.write_bytes(b'123')
             assert c.call('refresh_index')['queued']
