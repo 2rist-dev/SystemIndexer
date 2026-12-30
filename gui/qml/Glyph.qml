@@ -12,6 +12,13 @@ Item {
     Accessible.ignored: true
     function outline(icon) {
         switch (icon) {
+        case "clean": return "M12 12 L20 3 Q21 2 22 3 Q23 4 22 5 L14 14 M12 10 Q8 9 6 13 Q4 17 2 18 Q7 22 15 21 L18 16 Z M8 20 L11 17 M12 21 L14 19 M4 3 V9 M1 6 H7 M10 2 V5 M8.5 3.5 H11.5"
+        case "shield": return "M12 2 L21 6 V11 Q21 18 12 22 Q3 18 3 11 V6 Z M8 12 L11 15 L16 9"
+        case "trash": return "M3 6 H21 M9 6 V3 H15 V6 M5 6 L6 20 Q6 21 8 21 H16 Q18 21 18 20 L19 6 M10 10 V17 M14 10 V17"
+        case "restore": return "M4 11 A8 8 0 1 1 5 17 M4 5 V11 H10 M12 8 V13 L15 15"
+        case "block": return "M22 12 A10 10 0 1 1 2 12 A10 10 0 1 1 22 12 M5 5 L19 19"
+        case "chip": return "M5 5 H19 V19 H5 Z M8 2 V5 M12 2 V5 M16 2 V5 M8 19 V22 M12 19 V22 M16 19 V22 M2 8 H5 M2 12 H5 M2 16 H5 M19 8 H22 M19 12 H22 M19 16 H22 M9 9 H15 V15 H9 Z"
+        case "globe": return "M22 12 A10 10 0 1 1 2 12 A10 10 0 1 1 22 12 M2 12 H22 M12 2 C6 8 6 16 12 22 C18 16 18 8 12 2"
         case "find": return "M18 10.5 A7.5 7.5 0 1 1 3 10.5 A7.5 7.5 0 1 1 18 10.5 M16 16 L21 21"
         case "folder": return "M2.5 7 V5 Q2.5 3.5 4 3.5 H9 L12 6.5 H20 Q21.5 6.5 21.5 8 V18.5 Q21.5 20.5 19.5 20.5 H4.5 Q2.5 20.5 2.5 18.5 Z M3 10 H21"
         case "drive": return "M2 15 L5.5 5 Q6 4 7 4 H17 Q18 4 18.5 5 L22 15 M4 13.5 H20 Q22 13.5 22 15.5 V18 Q22 20 20 20 H4 Q2 20 2 18 V15.5 Q2 13.5 4 13.5 Z M16 16.8 H16.1 M19 16.8 H19.1"

@@ -42,6 +42,8 @@ mod ffi {
         #[qinvokable]
         fn settings(self: Pin<&mut Backend>) -> QString;
         #[qinvokable]
+        fn memory(self: Pin<&mut Backend>, trim: bool) -> f64;
+        #[qinvokable]
         fn log(self: Pin<&mut Backend>, message: QString);
         #[qinvokable]
         #[cxx_name = "openNative"]
@@ -64,7 +66,7 @@ type Job = Box<dyn FnOnce() + Send + 'static>;
 fn submit(worker: usize, job: Job) -> bool {
     static LANES: std::sync::OnceLock<Vec<mpsc::SyncSender<Job>>> = std::sync::OnceLock::new();
     let lanes = LANES.get_or_init(|| {
-        (0..3)
+        (0..4)
             .map(|_| {
                 let (tx, rx) = mpsc::sync_channel::<Job>(8);
                 std::thread::spawn(move || {
@@ -300,6 +302,13 @@ fn response(result: R<Value>) -> QString {
 }
 
 impl ffi::Backend {
+    fn memory(self: Pin<&mut Self>, trim: bool) -> f64 {
+        extern "C" {
+            fn si_working_set(trim: bool) -> u64;
+        }
+        // Called on the Qt GUI thread by QML.
+        unsafe { si_working_set(trim) as f64 }
+    }
     fn settings(self: Pin<&mut Self>) -> QString {
         let Ok(dir) = data_dir() else {
             return QString::default();
@@ -342,6 +351,7 @@ impl ffi::Backend {
         let worker = match mode.as_str() {
             "treemap" => 1,
             "overview" | "summary" => 2,
+            op if op.starts_with("cleaner_") || op.starts_with("maintenance_") => 3,
             _ => 0,
         };
         let fail = tx.clone();

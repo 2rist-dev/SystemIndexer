@@ -70,6 +70,11 @@ def run(exe, base):
     cx.close()
     c=Client(exe,db)
     try:
+        group=c.call('cleaner_scan',categories=['temp','logs'],limit=100)
+        assert group['total_count']==sum(g['count'] for g in group['groups'] if g['category'] in ('temp','logs'))
+        assert {x['category'] for x in group['rows']} <= {'temp','logs'} and group['total_count']>0
+        c.call('cleaner_scan',categories=['duplicates'],bad=True)
+        c.call('cleaner_scan',categories=['logs'],category='temp',bad=True)
         potential=c.call('cleaner_scan',quarantine_only=True)['rows']
         assert {str(source),str(chromium),str(dump)} <= {x['path'] for x in potential}
         assert not {str(doc),str(arbitrary),str(credentials),str(sub)} & {x['path'] for x in potential}
@@ -212,6 +217,10 @@ def run(exe, base):
         assert c.call('cleaner_restore',ids=[first],operation_id=op)['eligible_count']==0
         assert new.read_bytes()==b'NEW'
         new.rename(temp/'preserved.txt')
+        # A beta.6 filename with a suffix must be recoverable by exact file ID.
+        original=folder/'files'/f'{first}.bin'
+        original.rename(original.with_name(original.name+'имя'))
+        create(folder/'files'/f'{first}.bin-extra',b'other')
         restore=c.call('cleaner_restore',ids=[first],operation_id=op)
         assert restore['eligible_count']==1 and restore['dry_run']
         restored=confirm(c,'cleaner_restore',[first],restore['preview_token'],'restore',operation_id=op)
@@ -224,6 +233,20 @@ def run(exe, base):
         purged=confirm(c,'cleaner_purge',[second],purge['preview_token'],'purge_quarantine',operation_id=op)
         assert purged['purged']==1 and not (folder/'files'/f'{second}.bin').exists()
         assert doc.is_file() and link.is_file()
+        assert (folder/'files'/f'{first}.bin-extra').read_bytes()==b'other'
+        # Both source and destination cover all UTF-16 alignment offsets.
+        fixtures=[create(temp/('длина'+('я'*i)+'.tmp'),bytes([i])*100) for i in range(16)]
+        subprocess.run([exe,'refresh',db,'--full'],check=True,capture_output=True)
+        group=[index(p) for p in fixtures]
+        moved=confirm(c,'cleaner_apply',group,preview(c,group)['preview_token'],'quarantine')
+        assert moved['quarantined']==len(group),moved
+        content=Path(moved['log_path']).parent/'files'
+        assert sorted(p.name for p in content.iterdir())==sorted(f'{x}.bin' for x in group)
+        opts=dict(operation_id=moved['operation_id'])
+        batch=c.call('cleaner_restore',ids=group,**opts)
+        assert batch['eligible_count']==len(group)
+        confirm(c,'cleaner_restore',group,batch['preview_token'],'restore',**opts)
+        assert all(p.read_bytes()==bytes([i])*100 for i,p in enumerate(fixtures))
         # A changed file in quarantine is neither restored nor purged.
         did=index(dump)
         q=confirm(c,'cleaner_apply',[did],preview(c,[did])['preview_token'],'quarantine')

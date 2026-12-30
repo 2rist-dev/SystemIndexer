@@ -298,6 +298,22 @@ pub(crate) fn scan_with(c: &Connection, args: &Value, ctl: &Control) -> R<Value>
         .filter(|s| !s.is_empty())
         .map(Rule::parse)
         .transpose()?;
+    let mut categories = Vec::new();
+    if let Some(group) = args["categories"].as_array() {
+        if rule.is_some() || group.is_empty() {
+            return Err("Выберите category или непустой список categories".into());
+        }
+        for value in group {
+            let selected = Rule::parse(value.as_str().ok_or("Неизвестная категория")?)?;
+            if selected == Duplicate {
+                return Err("Дубликаты проверяются отдельно".into());
+            }
+            if !categories.contains(&selected) {
+                categories.push(selected)
+            }
+        }
+    }
+    let included = |r| categories.is_empty() || categories.contains(&r);
     let days = args["older_than_days"]
         .as_i64()
         .unwrap_or(30)
@@ -383,6 +399,7 @@ pub(crate) fn scan_with(c: &Connection, args: &Value, ctl: &Control) -> R<Value>
         }
         if kind == 1 {
             if !candidates_only
+                && included(Empty)
                 && matches!(rule, None | Some(Empty))
                 && folders.get(&id).is_some_and(|d| d.allowed)
             {
@@ -430,7 +447,7 @@ pub(crate) fn scan_with(c: &Connection, args: &Value, ctl: &Control) -> R<Value>
         } else {
             classify(dir.rule, row.get_ref(2)?.as_str()?, size, large)
         };
-        if let Some(r) = matched.filter(|r| rule.is_none_or(|want| want == *r)) {
+        if let Some(r) = matched.filter(|r| included(*r) && rule.is_none_or(|want| want == *r)) {
             if candidates_only {
                 if !matches!(r, Temp | Dumps | Browser) {
                     continue;

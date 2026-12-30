@@ -87,6 +87,7 @@ ApplicationWindow {
     property alias preferences: prefs
     property alias searchBox: query
     property alias resultsView: results
+    property alias cleanerView: cleaner
     property string mode: "overview"
     property var setupInfo: ({})
     property var summary: ({ rows: [] })
@@ -148,7 +149,7 @@ ApplicationWindow {
     property string activity: indexError ? "Требует внимания" : paused ? "На паузе" :
         indexBusy ? phaseText(state.stats.phase) : !hasDb ? "Нет индекса" : state.external ? "В другом процессе" :
         autoEnabled ? "Отслеживание включено" : "Автообновление выкл."
-    readonly property bool listing: ["tree","search","changes","errors","sizes","empty","duplicate_candidates","verified_duplicates","tools","cleaner"].indexOf(mode)!==-1
+    readonly property bool listing: ["tree","search","changes","errors","sizes","empty","duplicate_candidates","verified_duplicates","tools"].indexOf(mode)!==-1
     readonly property int rowHeight: prefs.compact ? 32 : 41
     readonly property int pageSize: Math.min(1000,Math.max(25,prefs.pageSize))
     readonly property var titles: ({"overview":"Обзор","search":"Результаты поиска","tree":"Проводник","changes":"Изменения","sizes":"Крупные файлы",
@@ -347,9 +348,24 @@ ApplicationWindow {
         busy=false;readingMore=false
         searchDelay.restart()
     }
-    function focusSearch() { query.forceActiveFocus();query.selectAll() }
+    function focusSearch() {
+        if(!query.visible)go("overview")
+        query.forceActiveFocus();query.selectAll()
+    }
+    function trimCaches() {
+        if(mode!=="cleaner")return
+        rows=[];mapRows=[];scrollMemory=({});mapKey=""
+        cleaner.trim()
+        var before=backend.memory(false)
+        Qt.callLater(function(){
+            var after=backend.memory(true)
+            cleaner.memoryUsed=after
+            tell("Кэш очищен  ·  "+bytes(before,1)+" → "+bytes(after,1))
+        })
+    }
     function refresh() {
         searchDelay.stop()
+        if(mode==="cleaner"){cleaner.reload();return}
         if(mode==="overview")loadSummary()
         if(mode==="settings"||mode==="mcp"||mode==="scan"||mode==="diagnostics")return
         request(false)
@@ -522,6 +538,7 @@ ApplicationWindow {
     function selectAllVisible(){var s={};for(var i=0;i<rows.length;i++)if(rows[i].path)s[rows[i].path]=true;selected=s}
     function cancelQuery(){backend.cancelRead();busy=false;readingMore=false;tell("Запрос остановлен")}
     function onEscapeKey(){
+        if(mode==="cleaner"){cleaner.dismissView();return}
         if(rowMenu.visible)rowMenu.close()
         else if(selectionCount)clearSelection()
         else if(query.text || filtered){query.text="";clearFilters();findNow()}
@@ -531,7 +548,10 @@ ApplicationWindow {
     }
     function openScan(){go("scan")}
     Component.onCompleted: setup()
-    onClosing: function(close) { prefs.sync() }
+    onClosing: function(close) {
+        if(cleaner.writing){ close.accepted=false; tell("Дождитесь завершения операции Cleaner");return }
+        prefs.sync()
+    }
     TextEdit { id: clipboard; visible: false; textFormat: TextEdit.PlainText }
     Timer { id: noticeTimer; interval: 3400; onTriggered: win.notice="" }
     Timer { id: searchDelay; interval: 170; onTriggered: win.findNow() }
@@ -574,7 +594,7 @@ ApplicationWindow {
     Shortcut { sequence: "Alt+Right"; onActivated: win.forward() }
     Shortcut { sequence: "Alt+Up"; onActivated: win.up() }
     Shortcut { sequence: "F5"; onActivated: win.refresh() }
-    Shortcut { sequence: "Escape"; enabled: !confirm.visible && !rowMenu.visible;onActivated: win.onEscapeKey() }
+    Shortcut { sequence: "Escape"; enabled: !confirm.visible && !rowMenu.visible && !cleaner.dialogOpen;onActivated: win.onEscapeKey() }
     FileDialog {
         id: exportDialog
         fileMode: FileDialog.SaveFile
@@ -643,6 +663,7 @@ ApplicationWindow {
             spacing:0
             Layout.fillWidth:true;Layout.fillHeight:true;Layout.minimumWidth:0
             RowLayout {
+                visible:win.mode!=="cleaner"
                 Layout.fillWidth:true
                 Layout.leftMargin:win.margin;Layout.rightMargin:win.margin
                 Layout.topMargin:win.narrow?16:22
@@ -723,10 +744,11 @@ ApplicationWindow {
                 clip:true
                 OverviewPane { app:win;anchors.fill:parent;visible:win.mode==="overview" && win.hasDb }
                 ResultsPane { id:results;app:win;anchors.fill:parent;visible:win.listing && win.hasDb }
+                CleanerPane { id:cleaner;app:win;anchors.fill:parent;visible:win.mode==="cleaner" && win.hasDb }
                 ScanPane { app:win;anchors.fill:parent;visible:win.mode==="scan" }
                 SettingsPane { app:win;anchors.fill:parent;visible:["settings","diagnostics","mcp"].indexOf(win.mode)>=0 }
                 Column {
-                    visible:!win.hasDb && (win.listing||win.mode==="overview")
+                    visible:!win.hasDb && (win.listing||win.mode==="overview"||win.mode==="cleaner")
                     anchors.centerIn:parent
                     spacing:14
                     UiText {text:win.indexBusy?"Идёт первая индексация":"Индекс ещё не создан";font.pixelSize:20;font.weight:Font.DemiBold;anchors.horizontalCenter:parent.horizontalCenter}

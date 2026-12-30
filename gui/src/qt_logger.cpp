@@ -29,3 +29,30 @@ extern "C" bool si_ready() {
         if (w->isVisible()) return true;
     return false;
 }
+
+#include <QtQuick/QQuickWindow>
+#include <QtQml/QQmlEngine>
+#include <QtQml/QQmlContext>
+#ifdef Q_OS_WIN
+#include <windows.h>
+#include <psapi.h>
+#endif
+extern "C" quint64 si_working_set(bool trim) {
+    if (trim) {
+        for (QWindow *w : QGuiApplication::topLevelWindows()) {
+            auto *quick = qobject_cast<QQuickWindow *>(w);
+            if (!quick || !w->isVisible()) continue;
+            if (auto *engine = qmlEngine(quick)) {
+                engine->collectGarbage();
+                engine->trimComponentCache();
+            }
+            quick->releaseResources();
+        }
+    }
+#ifdef Q_OS_WIN
+    PROCESS_MEMORY_COUNTERS stats = {};
+    if (GetProcessMemoryInfo(GetCurrentProcess(), &stats, sizeof(stats)))
+        return stats.WorkingSetSize;
+#endif
+    return 0;
+}

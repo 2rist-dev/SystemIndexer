@@ -150,6 +150,12 @@ pub struct Control {
     directory: Option<PathBuf>,
 }
 impl Control {
+    pub fn with_cancel(flag: Arc<AtomicBool>) -> Self {
+        Self {
+            stop: flag,
+            ..Default::default()
+        }
+    }
     pub fn from_env() -> Self {
         Self {
             directory: std::env::var_os("SI_CONTROL").map(PathBuf::from),

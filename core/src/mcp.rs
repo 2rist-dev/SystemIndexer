@@ -57,7 +57,7 @@ pub fn tools(full: bool) -> Vec<Value> {
             json!({"limit":limit,"offset":offset}),&[],false,false),
         tool("cleaner_scan","Analyze indexed metadata for temporary files, caches, logs, crash dumps, build caches, old downloads and large old files. No files are changed.",
             json!({"category":{"type":"string","enum":crate::cleaner::categories(),"description":"Omit for non-overlapping groups. duplicates is an explicit separate size-only report."},
-                "under":path,"quarantine_only":{"type":"boolean","description":"Only potential low-risk matches. Verify live files with cleaner_preview first."},"older_than_days":{"type":"integer","minimum":0,"maximum":3650,"default":30},
+                "categories":{"type":"array","minItems":1,"maxItems":10,"items":{"type":"string","enum":crate::cleaner::categories()},"description":"Combine nonoverlapping categories, except duplicates. Do not combine with category."},"under":path,"quarantine_only":{"type":"boolean","description":"Only potential low-risk matches. Verify live files with cleaner_preview first."},"older_than_days":{"type":"integer","minimum":0,"maximum":3650,"default":30},
                 "min_bytes":number,"large_bytes":{"type":"integer","minimum":1,"default":104857600},"limit":limit,"offset":offset}),&[],false,false),
         tool("cleaner_preview","Preview selected entries by ID. Full access verifies fingerprints of eligible files only. Return preview_token for the exact selection. No files are changed.",
             json!({"ids":{"type":"array","minItems":1,"maxItems":200,"items":{"type":"integer","minimum":1}}}),&["ids"],false,false),
@@ -616,7 +616,7 @@ impl Session {
         Some(json!({"jsonrpc":"2.0","id":id,"result":result}))
     }
 }
-pub(crate) fn diagnostics_report(path: &Path, c: &rusqlite::Connection, args: &Value) -> R<Value> {
+pub fn diagnostics_report(path: &Path, c: &rusqlite::Connection, args: &Value) -> R<Value> {
     let version = storage::validate(c)?;
     let page_count: i64 = c.query_row("PRAGMA page_count", [], |r| r.get(0))?;
     let page_size: i64 = c.query_row("PRAGMA page_size", [], |r| r.get(0))?;

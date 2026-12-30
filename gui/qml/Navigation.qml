@@ -133,7 +133,7 @@ Rectangle {
                 NavItem {page:"duplicate_candidates";glyph:"copy"}
                 NavItem {page:"empty";glyph:"empty"}
                 NavItem {page:"tools";glyph:"apps"}
-                NavItem {page:"cleaner";glyph:"pulse"}
+                NavItem {page:"cleaner";glyph:"clean"}
             }
         }
         Rectangle { Layout.fillWidth:true;Layout.bottomMargin:nav.shortWindow?4:11;Layout.topMargin:5;implicitHeight:1;color:nav.app.divider }

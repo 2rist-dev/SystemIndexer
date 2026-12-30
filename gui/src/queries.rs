@@ -22,6 +22,29 @@ pub fn run(
     limit: usize,
     cancel: Cancel,
 ) -> R<Value> {
+    if mode.starts_with("cleaner_") || mode.starts_with("maintenance_") {
+        let mut args: Value = serde_json::from_str(term)?;
+        let ctl = system_indexer::scan::Control::with_cancel(cancel);
+        if matches!(mode, "cleaner_scan" | "cleaner_rules" | "cleaner_history") {
+            args["limit"] = json!(limit);
+            args["offset"] = json!(offset);
+        }
+        return match mode {
+            "maintenance_status" => {
+                let mut db = storage::read(path)?;
+                ctl.install(&mut db)?;
+                db.execute_batch("BEGIN")?;
+                system_indexer::mcp::diagnostics_report(path, &db, &args)
+            }
+            "maintenance_run" => system_indexer::mcp::maintain_database(path, &args, &ctl),
+            "maintenance_backup" => {
+                let db = storage::read(path)?;
+                let dest = storage::backup(&db, path, "desktop")?;
+                Ok(json!({"path":dest,"bytes":std::fs::metadata(&dest)?.len()}))
+            }
+            _ => system_indexer::cleaner::dispatch(path, mode, &args, true, &ctl),
+        };
+    }
     if mode == "optimize" {
         let _guard = storage::Lease::writer(path)?;
         let mut db = storage::write(path)?;
@@ -45,19 +68,6 @@ pub fn run(
     };
     match mode {
         "overview" | "summary" => search::status(&db),
-        "cleaner" => {
-            let mut config = args.clone();
-            config["offset"] = json!(offset);
-            config["limit"] = json!(limit);
-            let mut v = system_indexer::cleaner::scan(&db, &config)?;
-            if let Some(rows) = v["rows"].as_array_mut() {
-                for row in rows.iter_mut() {
-                    row["kind"] = json!(0);
-                    row["info"] = json!(format!("{} · {}", row["label"].as_str().unwrap_or(""), row["risk"].as_str().unwrap_or("")));
-                }
-            }
-            Ok(v)
-        }
         "search" => {
             let f = Filter::parse(&db, &args)?;
             search::find(&db, &f, offset, limit)

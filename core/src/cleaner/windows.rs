@@ -160,10 +160,13 @@ impl Checked {
         let wide: Vec<u16> = OsStr::new(to).encode_wide().collect();
         let bytes = std::mem::size_of_val(wide.as_slice());
         let offset = std::mem::offset_of!(FILE_RENAME_INFO, FileName);
-        let length = (offset + bytes).max(std::mem::size_of::<FILE_RENAME_INFO>());
+        // FileNameLength excludes the NUL. The Win32 path conversion still
+        // consumes a NUL-terminated string. Never rely on alignment padding.
+        let length = (offset + bytes + std::mem::size_of::<u16>())
+            .max(std::mem::size_of::<FILE_RENAME_INFO>());
         let mut storage = vec![0u64; length.div_ceil(8)];
         let ptr = storage.as_mut_ptr().cast::<FILE_RENAME_INFO>();
-        // SAFETY: Aligned, sized allocation includes the variable length
+        // SAFETY: Zeroed storage includes an extra UTF-16 NUL after the variable length
         // FileName. Zeroed flags mean ReplaceIfExists is false. Absolute name
         // and null RootDirectory select a same-volume Windows handle rename.
         let ok = unsafe {
@@ -182,6 +185,25 @@ impl Checked {
         };
         if ok == 0 {
             return Err(io::Error::last_os_error().into());
+        }
+        // Verify the final location through the same owned file handle.
+        let mut buf = vec![0u16; 32768];
+        // SAFETY: The length is in UTF-16 units. On insufficient capacity
+        // Windows returns a required size, never a truncated path.
+        let used = unsafe {
+            GetFinalPathNameByHandleW(
+                self.file.as_raw_handle(),
+                buf.as_mut_ptr(),
+                buf.len() as u32,
+                0,
+            )
+        } as usize;
+        if used == 0
+            || used >= buf.len()
+            || paths::key(&String::from_utf16_lossy(&buf[..used]))
+                != paths::key(&to.to_string_lossy())
+        {
+            return Err("Windows не подтвердила конечное имя. Проверьте журнал и карантин.".into());
         }
         Ok(())
     }

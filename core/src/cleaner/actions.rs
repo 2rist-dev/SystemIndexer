@@ -403,6 +403,35 @@ fn report(dir: &Path, doc: &Value, summary: &str) -> Value {
 }
 
 #[cfg(windows)]
+fn vault_item(dir: &Path, id: i64, row: &Value) -> R<PathBuf> {
+    let files = dir.join("files");
+    let _pin = Directory::open(&files, false)?;
+    let expected = format!("{id}.bin");
+    let path = files.join(&expected);
+    if path.try_exists()? {
+        return Ok(path);
+    }
+    // In beta.6 some Win32 renames appended a suffix. Only recover an
+    // unambiguous file in this operation with the exact NTFS identity. The
+    // full fingerprint must still pass before restore or removal.
+    let mut matched = None;
+    for item in fs::read_dir(&files)? {
+        let item = item?;
+        if !item.file_name().to_string_lossy().starts_with(&expected)
+            || !item.file_type()?.is_file()
+        {
+            continue;
+        }
+        if let Ok(file) = Checked::open(&item.path(), false) {
+            if row["file_id"] == file.id && matched.replace(item.path()).is_some() {
+                return Err("Несколько возможных копий в карантине".into());
+            }
+        }
+    }
+    Ok(matched.unwrap_or(path))
+}
+
+#[cfg(windows)]
 fn load(dir: &Path) -> R<Value> {
     let _pin = Directory::open(dir, false)?;
     let mut doc = read_json(&dir.join("manifest.json"))?;
@@ -421,13 +450,11 @@ fn load(dir: &Path) -> R<Value> {
         // The manifest is durable before the first rename. Recover moves if the
         // process ended between the rename and its corresponding state update.
         if row["state"] == "pending" {
-            row["state"] = json!(
-                if dir.join("files").join(format!("{id}.bin")).try_exists()? {
-                    "quarantined"
-                } else {
-                    "skipped"
-                }
-            );
+            row["state"] = json!(if vault_item(dir, id, row)?.try_exists()? {
+                "quarantined"
+            } else {
+                "skipped"
+            });
         }
     }
     Ok(doc)
@@ -586,7 +613,7 @@ fn verify_item(dir: &Path, row: &Value, purge: bool, mutate: bool, ctl: &Control
         }
     }
     let id = row["id"].as_i64().ok_or("Нет номера")?;
-    let mut file = Checked::open(&dir.join("files").join(format!("{id}.bin")), mutate)?;
+    let mut file = Checked::open(&vault_item(dir, id, row)?, mutate)?;
     if row["fingerprint"] != fingerprint(&mut file, row, ctl)? {
         return Err("Содержимое карантина изменилось".into());
     }
