@@ -1,5 +1,12 @@
 # Изменения
 
+## 0.8.0-beta.1
+
+- Добавлен MCP-анализ Cleaner для временных файлов, кэшей, crash dumps, логов, кэша сборки, старых загрузок и больших старых файлов.
+- Добавлены MCP-инструменты cleaner_rules, cleaner_scan, diagnostics_report и maintain_database.
+- Добавлены обслуживание SQLite, проверка целостности, WAL checkpoint, ANALYZE и PRAGMA optimize.
+- Добавлен ROADMAP-0.8.0.md с поэтапным планом Cleaner, MFT backend и per-volume баз.
+
 ## 0.7.0-beta.2
 
 - Убрано мерцание карты при повторном запросе данных. Текущая карта остаётся видимой до готовности нового результата.

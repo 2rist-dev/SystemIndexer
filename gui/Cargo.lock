@@ -614,7 +614,7 @@ dependencies = [
 
 [[package]]
 name = "system-indexer"
-version = "0.7.0-beta.2"
+version = "0.8.0-beta.1"
 dependencies = [
  "crossbeam-channel",
  "rusqlite",
@@ -624,7 +624,7 @@ dependencies = [
 
 [[package]]
 name = "system-indexer-gui"
-version = "0.7.0-beta.2"
+version = "0.8.0-beta.1"
 dependencies = [
  "cc",
  "cxx",

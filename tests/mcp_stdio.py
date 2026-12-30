@@ -67,6 +67,11 @@ def run(exe):
         try:
             assert 'execute_sql' not in c.tools
             assert c.call('index_status')['access']=='read_only'
+            assert 'cleaner_scan' in c.tools and 'diagnostics_report' in c.tools
+            assert c.call('cleaner_rules')['deletion_enabled'] is False
+            cleaner = c.call('cleaner_scan', category='temp', older_than_days=1, min_bytes=0, limit=20)
+            assert cleaner['deletion_enabled'] is False and cleaner['count'] >= 0
+            assert c.call('diagnostics_report')['integrity']=='ok'
             assert 'entries' in [o['name'] for o in c.call('database_schema',table='entries')['objects']]
             root = c.call('list_directory')['rows'][0]
             assert Path(root['path']) == folder
@@ -99,6 +104,8 @@ def run(exe):
         try:
             assert 'execute_sql' in c.tools and len(c.tools)>=11
             assert c.call('index_status')['access']=='full'
+            maintained = c.call('maintain_database', analyze=True, optimize=True, integrity_check=True)
+            assert 'integrity_check' in maintained['actions']
             assert c.call('execute_sql',sql='CREATE TABLE notes(id INTEGER PRIMARY KEY, body TEXT)')['committed']
             data = "Текст 'с кавычками'\nвторая строка"
             added=c.call('execute_sql',sql='INSERT INTO notes(body) VALUES (?) RETURNING id',params=[data])

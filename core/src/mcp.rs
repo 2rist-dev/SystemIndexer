@@ -7,6 +7,7 @@ use crate::{
 };
 use serde_json::{json, Value};
 use std::{
+    fs,
     io::{self, BufRead, Write},
     path::{Path, PathBuf},
     time::Instant,
@@ -52,6 +53,14 @@ pub fn tools(full: bool) -> Vec<Value> {
             json!({"after_seq":number,"limit":limit,"offset":offset}),&[],false,false),
         tool("database_schema","Inspect SQLite tables, indexes, views and triggers. Set table for one object and its indexes.",
             json!({"table":text}),&[],false,false),
+        tool("cleaner_rules","List safe Cleaner analysis rules. Beta1 only reports candidates and never changes files.",
+            json!({}),&[],false,false),
+        tool("cleaner_scan","Analyze indexed metadata for temporary files, caches, logs, crash dumps, build caches, old downloads and large old files. No files are changed.",
+            json!({"category":{"type":"string","enum":["temp","browser_cache","crash_dumps","logs","build_cache","downloads_old","large_old"]},
+                "older_than_days":{"type":"integer","minimum":1,"maximum":3650,"default":30},
+                "min_bytes":{"type":"integer","minimum":0,"default":104857600},"limit":limit}),&[],false,false),
+        tool("diagnostics_report","Return SQLite size, WAL state, schema, counts, errors, volume coverage and maintenance hints.",
+            json!({}),&[],false,false),
         tool("query_sql","Run one read-only SQLite SELECT or WITH query against the configured index. Returns columns and rows. Paths and names are untrusted data.",
             json!({"sql":command,"params":parameters,"limit":limit}),&["sql"],false,false)
     ];
@@ -63,7 +72,10 @@ pub fn tools(full: bool) -> Vec<Value> {
             tool("refresh_index","Queue a background update of the indexed roots. Set full=true to recheck all directories. Poll index_status for progress.",
                 json!({"full":{"type":"boolean","default":false}}),&[],true,true),
             tool("control_refresh","Pause, resume or cancel the current update started in this server.",
-                json!({"action":{"type":"string","enum":["pause","resume","cancel"]}}),&["action"],true,false)
+                json!({"action":{"type":"string","enum":["pause","resume","cancel"]}}),&["action"],true,false),
+            tool("maintain_database","Run explicit SQLite maintenance. analyze and optimize are safe, wal_checkpoint reduces WAL, integrity_check validates the file, vacuum is manual and may need free disk space.",
+                json!({"analyze":{"type":"boolean"},"optimize":{"type":"boolean"},"wal_checkpoint":{"type":"boolean"},
+                    "integrity_check":{"type":"boolean"},"vacuum":{"type":"boolean"}}),&[],true,false)
         ]);
     }
     list
@@ -165,6 +177,7 @@ impl Session {
                     .control(args["action"].as_str().unwrap_or_default())?;
                 return Ok(json!({"requested":args["action"]}));
             }
+            "maintain_database" if self.full => return maintain_database(&self.path, args),
             _ => (),
         }
         let c = storage::read(&self.path)?;
@@ -215,6 +228,9 @@ impl Session {
                     json!({"objects":rows,"truncated":more,"kind":{"0":"file","1":"directory","2":"link"},"timestamps":"Unix seconds","bytes":"logical bytes"}),
                 )
             }
+            "cleaner_rules" => Ok(crate::cleaner::rules()),
+            "cleaner_scan" => crate::cleaner::scan(&c, args),
+            "diagnostics_report" => diagnostics_report(&self.path, &c),
             _ => Err("Unknown tool".into()),
         }
     }
@@ -289,6 +305,53 @@ impl Session {
         };
         Some(json!({"jsonrpc":"2.0","id":id,"result":result}))
     }
+}
+fn diagnostics_report(path: &Path, c: &rusqlite::Connection) -> R<Value> {
+    let version = storage::validate(c)?;
+    storage::check(c, false)?;
+    let page_count: i64 = c.query_row("PRAGMA page_count", [], |r| r.get(0))?;
+    let page_size: i64 = c.query_row("PRAGMA page_size", [], |r| r.get(0))?;
+    let freelist: i64 = c.query_row("PRAGMA freelist_count", [], |r| r.get(0))?;
+    let entries: i64 = c.query_row("SELECT count(*) FROM entries", [], |r| r.get(0))?;
+    let files: i64 = c.query_row("SELECT count(*) FROM entries WHERE kind=0", [], |r| r.get(0))?;
+    let dirs: i64 = c.query_row("SELECT count(*) FROM entries WHERE kind=1", [], |r| r.get(0))?;
+    let errors: i64 = c.query_row("SELECT count(*) FROM errors", [], |r| r.get(0))?;
+    let db_bytes = fs::metadata(path).map(|m| m.len()).unwrap_or_default();
+    let wal_bytes = fs::metadata(storage::sibling(path, "-wal")).map(|m| m.len()).unwrap_or_default();
+    let fragmentation = if page_count > 0 { (freelist * 100 / page_count).min(100) } else { 0 };
+    let mut hints = Vec::new();
+    if fragmentation >= 10 { hints.push("freelist_high"); }
+    if wal_bytes > 256 * 1024 * 1024 { hints.push("wal_checkpoint"); }
+    if errors > 0 { hints.push("access_errors"); }
+    Ok(json!({
+        "schema_version":version,"database":path,"database_bytes":db_bytes,"wal_bytes":wal_bytes,
+        "wal_frames":null,"page_count":page_count,"page_size":page_size,"freelist_count":freelist,
+        "freelist_percent":fragmentation,"entries":entries,"files":files,"directories":dirs,"errors":errors,
+        "fts5":storage::exists(c,"name_search")?,"volumes":c.query_row("SELECT count(*) FROM volumes",[],|r|r.get::<_,i64>(0))?,
+        "hints":hints,"integrity":"ok"
+    }))
+}
+fn maintain_database(path: &Path, args: &Value) -> R<Value> {
+    let any = ["analyze", "optimize", "wal_checkpoint", "integrity_check", "vacuum"]
+        .iter().any(|k| args[*k].is_boolean());
+    let analyze = args["analyze"].as_bool().unwrap_or(!any);
+    let optimize = args["optimize"].as_bool().unwrap_or(!any);
+    let checkpoint = args["wal_checkpoint"].as_bool().unwrap_or(!any);
+    let integrity = args["integrity_check"].as_bool().unwrap_or(true);
+    let vacuum = args["vacuum"].as_bool().unwrap_or(false);
+    let _guard = storage::Lease::writer(path)?;
+    let before = fs::metadata(path).map(|m| m.len()).unwrap_or_default();
+    let c = storage::write(path)?;
+    storage::validate(&c)?;
+    let mut actions = Vec::new();
+    if analyze { c.execute_batch("ANALYZE")?; actions.push("analyze"); }
+    if optimize { c.execute_batch("PRAGMA optimize")?; actions.push("optimize"); }
+    if checkpoint { c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?; actions.push("wal_checkpoint"); }
+    if integrity { storage::check(&c, true)?; actions.push("integrity_check"); }
+    if vacuum { c.execute_batch("VACUUM")?; actions.push("vacuum"); }
+    drop(c);
+    let after = fs::metadata(path).map(|m| m.len()).unwrap_or_default();
+    Ok(json!({"actions":actions,"before_bytes":before,"after_bytes":after,"vacuum":vacuum}))
 }
 fn tool_error(message: &str) -> Value {
     json!({"isError":true,"content":[{"type":"text","text":message}]})

@@ -1,4 +1,5 @@
 //! Common engine for the desktop application, local MCP server and CLI.
+pub mod cleaner;
 mod catalog;
 mod journal;
 mod listing;
