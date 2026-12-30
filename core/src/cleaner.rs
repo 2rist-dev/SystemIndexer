@@ -74,15 +74,17 @@ pub fn scan(c: &Connection, args: &Value) -> R<Value> {
     let older = older_days.saturating_mul(86_400);
     let min_bytes = args["min_bytes"].as_i64().unwrap_or(100 * 1024 * 1024).max(0);
     let limit = args["limit"].as_u64().unwrap_or(200).clamp(1, 5000) as usize;
+    let offset = args["offset"].as_u64().unwrap_or(0) as usize;
     let category = args["category"].as_str();
     if category.is_some_and(|x| !RULES.iter().any(|r| r.id == x)) {
         return Err("Неизвестная категория Cleaner".into());
     }
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64;
-    let mut q = c.prepare("SELECT id,parent,name,bytes,mtime,volume FROM entries WHERE kind=0 ORDER BY bytes DESC,id DESC LIMIT ?")?;
-    let mut rows = q.query([limit.saturating_mul(40) as i64])?;
+    let mut q = c.prepare("SELECT id,parent,name,bytes,mtime,volume FROM entries WHERE kind=0 ORDER BY bytes DESC,id DESC LIMIT ? OFFSET ?")?;
+    let mut rows = q.query(rusqlite::params![(limit+offset+1).saturating_mul(40) as i64, 0i64])?;
     let mut paths = Paths::default();
     let mut out = Vec::new();
+    let mut matched = 0usize;
     while let Some(r) = rows.next()? {
         let id: i64 = r.get(0)?;
         let name: String = r.get(2)?;
@@ -91,17 +93,35 @@ pub fn scan(c: &Connection, args: &Value) -> R<Value> {
         let path = paths.path(c, id)?;
         let Some(rule) = classify(&path, &name, mtime, bytes, now, older, min_bytes) else { continue };
         if category.is_some_and(|x| x != rule.id) { continue }
+        if matched < offset { matched += 1; continue }
         out.push(json!({
             "id":id,"path":path,"name":name,"bytes":bytes.max(0),"mtime":mtime,
             "volume":r.get::<_,i64>(5)?,"category":rule.id,"label":rule.label,
             "risk":rule.risk,"reason":rule.description,"action":"preview"
         }));
-        if out.len() >= limit { break }
+        if out.len() > limit { break }
     }
+    let more = out.len() > limit;
+    if more { out.truncate(limit); }
     let total_bytes: i64 = out.iter().map(|r| r["bytes"].as_i64().unwrap_or(0)).sum();
-    Ok(json!({"rows":out,"count":out.len(),"bytes":total_bytes,"older_than_days":older_days,
-        "min_bytes":min_bytes,"has_more":out.len() >= limit,"deletion_enabled":false,
+    Ok(json!({"rows":out,"count":out.len(),"bytes":total_bytes,"offset":offset,"older_than_days":older_days,
+        "min_bytes":min_bytes,"has_more":more,"deletion_enabled":false,
         "summary":format!("Найдено кандидатов: {} · потенциально: {} байт",out.len(),total_bytes)}))
+}
+
+pub fn preview(c: &Connection, args: &Value) -> R<Value> {
+    let ids = args["ids"].as_array().ok_or("Укажите ids")?;
+    if ids.len() > 200 { return Err("Не более 200 объектов за один предпросмотр".into()); }
+    let mut out = Vec::new();
+    let mut total = 0i64;
+    for id in ids {
+        let id = id.as_i64().filter(|v| *v > 0).ok_or("Некорректный id")?;
+        let row = crate::search::entry(c, id)?;
+        let bytes = row["bytes"].as_i64().unwrap_or_default().max(0);
+        total = total.saturating_add(bytes);
+        out.push(row);
+    }
+    Ok(json!({"rows":out,"count":out.len(),"bytes":total,"action":"preview","deletion_enabled":false}))
 }
 
 #[cfg(test)]

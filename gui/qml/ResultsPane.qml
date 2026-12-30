@@ -9,6 +9,7 @@ Item {
     readonly property bool tree: app.mode==="tree"
     readonly property bool changes:app.mode==="changes"
     readonly property bool errors:app.mode==="errors"
+    readonly property bool cleaner:app.mode==="cleaner"
     readonly property bool duplicates:app.mode==="duplicate_candidates"||app.mode==="verified_duplicates"
     readonly property bool checkedFiles:app.mode==="verified_duplicates"
     readonly property bool scope:tree&&!!app.searchBox.text.trim()
@@ -146,6 +147,18 @@ Item {
                 onClicked:pane.app.exportCurrent()
             }
         }
+        Rectangle {
+            visible:pane.cleaner
+            Layout.fillWidth:true
+            implicitHeight:cleanerNote.implicitHeight+20
+            color:pane.app.control;radius:7;border.color:pane.app.divider
+            UiText {
+                id:cleanerNote
+                anchors.fill:parent;anchors.margins:10
+                text:"Режим анализа. Файлы не удаляются. Проверяйте список перед очисткой. Карантин и восстановление появятся на следующем этапе."
+                wrapMode:Text.WordWrap;color:pane.app.muted
+            }
+        }
         RowLayout {
             visible:pane.tree
             Layout.fillWidth:true
@@ -218,9 +231,10 @@ Item {
         }
         UiText {
             Layout.fillWidth:true
-            visible:pane.duplicates||pane.errors||pane.app.mode==="empty"||pane.app.mode==="tools"
+            visible:pane.duplicates||pane.errors||pane.cleaner||pane.app.mode==="empty"||pane.app.mode==="tools"
             font.pixelSize:13;color:pane.app.muted;wrapMode:Text.WordWrap
             text:pane.errors?"Программа сохранила известные записи в недоступных папках.":
+                 pane.cleaner?(pane.app.message||"Анализ временных файлов и кэшей по индексу."):
                  pane.duplicates?(pane.app.message||(!pane.checkedFiles?"Совпадение размера ещё не означает, что содержимое одинаковое.":"Проверка по байтам выполняется только по запросу.")):
                  pane.app.mode==="empty"?"Папки без дочерних записей в индексе. Среди них могут быть недоступные папки.":
                  "Найденные по имени инструменты разработки и утилиты. Версии не проверяются."
@@ -242,7 +256,7 @@ Item {
                     color:pane.app.muted;font.pixelSize:12;Layout.preferredWidth:pane.changes?104:59
                 }
                 UiText { Layout.fillWidth:true;Layout.minimumWidth:0;text:pane.errors?"Путь":pane.showPath?"Расположение":"Тип";font.pixelSize:12;color:pane.app.muted }
-                UiText {visible:pane.errors;Layout.preferredWidth:body.width*0.31;text:"Причина";color:pane.app.muted;font.pixelSize:12}
+                UiText {visible:pane.errors||pane.cleaner;Layout.preferredWidth:body.width*0.31;text:pane.cleaner?"Категория":"Причина";color:pane.app.muted;font.pixelSize:12}
                 HeaderButton {visible:pane.dates;keyName:"mtime";text:pane.changes?"Событие":"Изменён";Layout.preferredWidth:pane.dateWidth}
                 HeaderButton {visible:!pane.errors;keyName:"size";text:"Размер";alignRight:true;Layout.preferredWidth:pane.sizeWidth}
             }
@@ -362,7 +376,7 @@ Item {
                             }
                             color:row.chosen?pane.app.ink:pane.app.muted;elide:Text.ElideMiddle;horizontalAlignment:Text.AlignLeft;font.pixelSize:13
                         }
-                        UiText {visible:pane.errors;Layout.preferredWidth:body.width*0.31;text:row.r.info||"";color:pane.app.warn;font.pixelSize:13}
+                        UiText {visible:pane.errors||pane.cleaner;Layout.preferredWidth:body.width*0.31;text:row.r.info||"";color:pane.cleaner?pane.app.muted:pane.app.warn;font.pixelSize:13;elide:Text.ElideRight}
                         UiText {visible:pane.dates;Layout.preferredWidth:pane.dateWidth;text:pane.app.when(row.r.mtime);color:pane.app.muted;font.pixelSize:13}
                         UiText {visible:!pane.errors;Layout.preferredWidth:pane.sizeWidth;text:row.r.kind===2?"—":pane.app.bytes(row.r.bytes);horizontalAlignment:Text.AlignRight;font.pixelSize:13;font.weight:Font.Medium}
                     }

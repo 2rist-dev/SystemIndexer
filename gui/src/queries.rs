@@ -45,6 +45,19 @@ pub fn run(
     };
     match mode {
         "overview" | "summary" => search::status(&db),
+        "cleaner" => {
+            let mut config = args.clone();
+            config["offset"] = json!(offset);
+            config["limit"] = json!(limit);
+            let mut v = system_indexer::cleaner::scan(&db, &config)?;
+            if let Some(rows) = v["rows"].as_array_mut() {
+                for row in rows.iter_mut() {
+                    row["kind"] = json!(0);
+                    row["info"] = json!(format!("{} · {}", row["label"].as_str().unwrap_or(""), row["risk"].as_str().unwrap_or("")));
+                }
+            }
+            Ok(v)
+        }
         "search" => {
             let f = Filter::parse(&db, &args)?;
             search::find(&db, &f, offset, limit)

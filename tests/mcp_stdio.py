@@ -78,6 +78,8 @@ def run(exe):
             assert len(c.call('list_directory',id=root['id'])['rows']) == 3
             assert c.call('list_directory',path=str(folder),limit=2)['has_more']
             row = c.call('search_files',name='оТчёт',ext='.TXT',kind=0,under=str(folder),min=3,max=3)['rows'][0]
+            preview = c.call('cleaner_preview',ids=[row['id']])
+            assert preview['deletion_enabled'] is False and preview['count']==1 and preview['rows'][0]['path']==str(f)
             assert c.call('get_entry',path=str(f))['id'] == row['id']
             assert c.call('get_entry',id=row['id'])['path'] == str(f)
             assert c.call('search_files',name='file_',mode='prefix')['rows'][0]['name']=='file_01.txt'

@@ -145,12 +145,12 @@ ApplicationWindow {
     property string activity: indexError ? "Требует внимания" : paused ? "На паузе" :
         indexBusy ? phaseText(state.stats.phase) : !hasDb ? "Нет индекса" : state.external ? "В другом процессе" :
         autoEnabled ? "Отслеживание включено" : "Автообновление выкл."
-    readonly property bool listing: ["tree","search","changes","errors","sizes","empty","duplicate_candidates","verified_duplicates","tools"].indexOf(mode)!==-1
+    readonly property bool listing: ["tree","search","changes","errors","sizes","empty","duplicate_candidates","verified_duplicates","tools","cleaner"].indexOf(mode)!==-1
     readonly property int rowHeight: prefs.compact ? 32 : 41
     readonly property int pageSize: Math.min(1000,Math.max(25,prefs.pageSize))
     readonly property var titles: ({"overview":"Обзор","search":"Результаты поиска","tree":"Проводник","changes":"Изменения","sizes":"Крупные файлы",
         "empty":"Пустые папки","duplicate_candidates":"Дубликаты","verified_duplicates":"Дубликаты","tools":"Программы","errors":"Ошибки сканирования",
-        "scan":"Индексация","diagnostics":"Диагностика","settings":"Настройки","mcp":"Подключение ИИ"})
+        "scan":"Индексация","diagnostics":"Диагностика","settings":"Настройки","mcp":"Подключение ИИ","cleaner":"Cleaner"})
     readonly property string currentTitle: titles[mode] || ""
     readonly property var totals: {
         var value={files:0,dirs:0,bytes:0,errors:0}
