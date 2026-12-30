@@ -11,3 +11,21 @@ extern "C" void si_install_qt_logger() {
     qSetMessagePattern(QStringLiteral("[%{time yyyy-MM-dd hh:mm:ss.zzz}] [%{type}] [%{category}] %{message}"));
     qInstallMessageHandler(handler);
 }
+
+#include <QtGui/QGuiApplication>
+#include <QtGui/QPixmap>
+#include <QtGui/QIcon>
+#include <QtGui/QWindow>
+
+extern "C" void si_icon(const unsigned char *data, std::size_t size) {
+    QPixmap image;
+    if (image.loadFromData(data, static_cast<uint>(size), "PNG"))
+        QGuiApplication::setWindowIcon(QIcon(image));
+    QGuiApplication::setApplicationName(QStringLiteral("SystemIndexer"));
+    QGuiApplication::setOrganizationName(QStringLiteral("SystemIndexer"));
+}
+extern "C" bool si_ready() {
+    for (QWindow *w : QGuiApplication::topLevelWindows())
+        if (w->isVisible()) return true;
+    return false;
+}

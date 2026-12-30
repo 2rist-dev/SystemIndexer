@@ -1,24 +1,166 @@
-mod ntfs;
-mod parallel;
-mod checkpoint;
-mod upgrade;
-mod incremental;
-mod journal_checkpoint;
-use rusqlite::{params, Connection, OpenFlags};
-use std::{fs, path::{Path,PathBuf}, time::UNIX_EPOCH, error::Error};
-type R<T> = Result<T,Box<dyn Error>>;
-const SCHEMA:&str="CREATE TABLE volumes(id INTEGER PRIMARY KEY,root TEXT); CREATE TABLE entries(id INTEGER PRIMARY KEY,volume INTEGER,parent INTEGER,name TEXT,kind INTEGER,bytes INTEGER,mtime INTEGER,attrs INTEGER,file_id TEXT,allocated INTEGER); CREATE TABLE errors(volume INTEGER,path TEXT,message TEXT); CREATE TABLE mounts(volume INTEGER,path TEXT); CREATE TABLE scan_state(status TEXT); INSERT INTO scan_state VALUES('running'); PRAGMA user_version=1;";
-#[cfg(windows)]
-mod win {
- use std::{ffi::c_void,os::windows::ffi::OsStrExt,path::Path};
- #[link(name="kernel32")] extern "system" {fn FindFirstVolumeW(b:*mut u16,n:u32)->*mut c_void; fn FindNextVolumeW(h:*mut c_void,b:*mut u16,n:u32)->i32; fn FindVolumeClose(h:*mut c_void)->i32; fn GetVolumePathNamesForVolumeNameW(v:*const u16,b:*mut u16,n:u32,r:*mut u32)->i32; fn GetCompressedFileSizeW(p:*const u16,h:*mut u32)->u32; fn SetLastError(e:u32); fn GetLastError()->u32;}
- pub fn roots()->std::io::Result<Vec<String>> {unsafe{let mut b=vec![0u16;1024];let h=FindFirstVolumeW(b.as_mut_ptr(),1024);if h as isize == -1{return Err(std::io::Error::last_os_error())} let mut out=Vec::new();loop{out.push(String::from_utf16_lossy(&b[..b.iter().position(|x|*x==0).unwrap_or(b.len())]));if FindNextVolumeW(h,b.as_mut_ptr(),1024)==0{let e=GetLastError();FindVolumeClose(h);if e!=18{return Err(std::io::Error::from_raw_os_error(e as i32))}break}}Ok(out)}}
- pub fn mounts(s:&str)->Vec<String>{unsafe{let v:Vec<u16>=s.encode_utf16().chain(Some(0)).collect();let mut b=vec![0u16;32768];let mut n=0;if GetVolumePathNamesForVolumeNameW(v.as_ptr(),b.as_mut_ptr(),b.len() as u32,&mut n)==0{return vec![]}b.split(|x|*x==0).take_while(|x|!x.is_empty()).map(String::from_utf16_lossy).collect()}}
- pub fn allocated(p:&Path)->Option<i64>{unsafe{let v:Vec<u16>=p.as_os_str().encode_wide().chain(Some(0)).collect();let mut h=0;SetLastError(0);let l=GetCompressedFileSizeW(v.as_ptr(),&mut h);if l==u32::MAX && GetLastError()!=0{None}else{i64::try_from(((h as u64)<<32)|l as u64).ok()}}}
+use std::{env, path::Path};
+use system_indexer::{ntfs, scan, storage, R};
+
+fn main() {
+    if let Err(e) = run() {
+        eprintln!("{e}");
+        std::process::exit(1)
+    }
 }
-fn metadata(p:&Path,m:&fs::Metadata)->(i64,bool,Option<String>,Option<i64>){
- #[cfg(windows)] {use std::os::windows::fs::MetadataExt;let a=m.file_attributes();let r=a&1024!=0;(a as i64,r,ntfs::win::file_id(p),if m.is_file()&&!r{win::allocated(p)}else{None})}
- #[cfg(unix)] {use std::os::unix::fs::MetadataExt;let _=p;(0,m.file_type().is_symlink(),Some(format!("{}:{}",m.dev(),m.ino())),Some((m.blocks()*512) as i64))}
+
+fn run() -> R<()> {
+    let a: Vec<_> = env::args().collect();
+    let usage="system-indexer scan|checkpoint DB ROOT... | resume DB | refresh DB [--full] | watch DB | mcp DB [--full-access] [--watch] | summary|check|unique DB | search DB QUERY | migrate|incremental SOURCE DEST | journal|mft ROOT | changes ROOT ID USN";
+    if a.get(1).is_some_and(|s| s == "--version") {
+        println!("{}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+    if a.get(1).is_some_and(|s| s == "--help") {
+        println!("{usage}");
+        return Ok(());
+    }
+    if a.len() < 3 {
+        return Err(usage.into());
+    }
+    let name = a[1].as_str();
+    let p = Path::new(&a[2]);
+    let arg = |i: usize| a.get(i).map(String::as_str).ok_or("Не хватает аргумента");
+    let control = scan::Control::from_env();
+    match name {
+        #[cfg(windows)]
+        "changes" => {
+            let (next, records) = ntfs::win::changes(&a[2], arg(3)?.parse()?, arg(4)?.parse()?)?;
+            println!("next={next}");
+            for r in records {
+                println!("{r:?}");
+            }
+        }
+        #[cfg(windows)]
+        "journal" => println!("{:?}", ntfs::win::journal(&a[2])?),
+        #[cfg(windows)]
+        "mft" => ntfs::win::enumerate(&a[2], |r| {
+            println!("{}\t{}\t{}", r.id, r.parent, r.name);
+            Ok(())
+        })?,
+        "mcp" => {
+            for arg in &a[3..] {
+                if !matches!(arg.as_str(), "--watch" | "--full-access") {
+                    return Err(format!("Unknown option: {arg}").into());
+                }
+            }
+            system_indexer::mcp::serve(
+                p,
+                a[3..].iter().any(|s| s == "--full-access"),
+                a[3..].iter().any(|s| s == "--watch"),
+            )?
+        }
+        "watch" => {
+            if !p.is_file() {
+                return Err("Укажите существующий индекс".into());
+            }
+            let delay = a
+                .get(3)
+                .map(|s| s.parse::<u64>())
+                .transpose()?
+                .unwrap_or(2)
+                .clamp(1, 300);
+            let watcher = system_indexer::monitor::Watcher::new(
+                p.to_owned(),
+                scan::Settings::from_env(),
+                true,
+                delay,
+            );
+            let mut previous = 0;
+            loop {
+                if control.checkpoint().is_err() {
+                    break;
+                }
+                let status = watcher.status();
+                let serial = status["serial"].as_u64().unwrap_or_default();
+                if serial != previous {
+                    println!("{status}");
+                    previous = serial;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+        }
+        "migrate" => storage::migrate(p, Path::new(arg(3)?))?,
+        "scan" | "checkpoint" | "resume" => {
+            let mut roots = a[3..].to_vec();
+            #[cfg(windows)]
+            if roots.is_empty() && name != "resume" {
+                roots = system_indexer::win::roots()?;
+            }
+            let settings = scan::Settings::from_env();
+            match scan::build(p, &roots, name == "resume", &settings, &control) {
+                Ok(stats) => println!("{}", stats.value()),
+                Err(_) if control.cancelled() => println!("cancelled"),
+                Err(e) => return Err(e),
+            }
+        }
+        "refresh" => println!(
+            "{}",
+            system_indexer::sync::refresh(
+                p,
+                &scan::Settings::from_env(),
+                a[3..].iter().any(|x| x == "--full"),
+                &control
+            )?
+            .value()
+        ),
+        "incremental" => println!(
+            "{}",
+            system_indexer::sync::incremental(
+                p,
+                Path::new(arg(3)?),
+                &scan::Settings::from_env(),
+                &control
+            )?
+            .value()
+        ),
+        "search" => {
+            let c = storage::read(p)?;
+            let f =
+                system_indexer::search::Filter::parse(&c, &serde_json::json!({"name":arg(3)?}))?;
+            let v = system_indexer::search::find(&c, &f, 0, 1000)?;
+            for row in v["rows"].as_array().unwrap() {
+                println!("{}\t{}", row["bytes"], row["path"].as_str().unwrap_or(""))
+            }
+        }
+        "check" => {
+            storage::check(&storage::read(p)?, true)?;
+            println!("ok")
+        }
+        "summary" | "unique" => {
+            let c = storage::read(p)?;
+            if name == "summary" {
+                let mut q=c.prepare("SELECT v.root,count(CASE WHEN e.kind=0 THEN 1 END),coalesce(sum(CASE WHEN e.kind=0 THEN e.bytes END),0),count(CASE WHEN e.kind=0 AND e.allocated IS NULL THEN 1 END) FROM volumes v LEFT JOIN entries e ON e.volume=v.id GROUP BY v.id")?;
+                let mut rows = q.query([])?;
+                while let Some(r) = rows.next()? {
+                    println!(
+                        "{} files={} logical_bytes={} unknown_allocated={}",
+                        r.get::<_, String>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, i64>(2)?,
+                        r.get::<_, i64>(3)?
+                    )
+                }
+            } else {
+                let mut q=c.prepare("SELECT volume,count(*),coalesce(sum(bytes),0),coalesce(sum(allocated),0),count(*)-count(allocated) FROM (SELECT volume,max(bytes) bytes,CASE WHEN count(allocated)=count(*) AND min(allocated)=max(allocated) THEN max(allocated) END allocated FROM entries WHERE kind=0 GROUP BY volume, CASE WHEN file_id IS NULL OR file_id='' THEN 'row:'||id ELSE 'fid:'||file_id END) GROUP BY volume")?;
+                let mut rows = q.query([])?;
+                while let Some(r) = rows.next()? {
+                    println!(
+                        "volume={} files={} logical={} allocated_known={} unknown={}",
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, i64>(2)?,
+                        r.get::<_, i64>(3)?,
+                        r.get::<_, i64>(4)?
+                    )
+                }
+            }
+        }
+        _ => return Err(usage.into()),
+    }
+    Ok(())
 }
-fn full_path(c:&Connection,mut id:i64)->R<String>{let mut parts=Vec::new();let mut seen=std::collections::HashSet::new();loop{if !seen.insert(id){return Err("parent cycle".into())}let (name,parent):(String,Option<i64>)=c.query_row("SELECT name,parent FROM entries WHERE id=?",[id],|r|Ok((r.get(0)?,r.get(1)?)))?;parts.push(name);match parent{Some(p)=>id=p,None=>break}}parts.reverse();let mut s=parts.remove(0);let sep=if s.contains('\\'){"\\"}else{"/"};for p in parts{if !s.ends_with(sep){s.push_str(sep)}s.push_str(&p)}Ok(s)}
-fn main()->R<()> {let a:Vec<String>=std::env::args().collect();if a.len()<3{return Err("Usage: system-indexer scan|summary|search|check DB [roots or query]".into())}let p=Path::new(&a[2]);#[cfg(windows)] if a[1]=="changes" {let id=a.get(3).ok_or("Missing journal id")?.parse()?;let start=a.get(4).ok_or("Missing USN")?.parse()?;let (next,records)=ntfs::win::changes(&a[2],id,start)?;println!("next={next}");for r in records {println!("{:?}",r);}return Ok(());} #[cfg(windows)] if a[1]=="mft" || a[1]=="journal" { let root=&a[2]; if a[1]=="journal" {println!("{:?}",ntfs::win::journal(root)?);} else {ntfs::win::enumerate(root,|r|{println!("{}\t{}\t{}",r.id,r.parent,r.name);Ok(())})?;} return Ok(()); } if a[1]=="incremental" {return incremental::update(p,Path::new(a.get(3).ok_or("Missing destination")?));} if a[1]=="migrate" {return upgrade::migrate(p,Path::new(a.get(3).ok_or("Missing destination")?));} if a[1]=="resume" {if !p.is_file(){return Err("Checkpoint missing".into())}let mut c=Connection::open(p)?;let excluded=fs::canonicalize(p)?;checkpoint::scan(&mut c,vec![],&excluded,true)?;return Ok(())} if a[1]=="scan"||a[1]=="checkpoint"{if p.exists(){return Err("Database already exists".into())}let roots=if a.len()>3{a[3..].to_vec()}else{#[cfg(windows)]{win::roots()?}#[cfg(not(windows))]{return Err("Specify roots".into())}};let mut c=Connection::open(p)?;let excluded=fs::canonicalize(p)?;if a[1]=="checkpoint"{checkpoint::scan(&mut c,roots,&excluded,false)?;}else{parallel::scan(&mut c,roots,&excluded)?;}return Ok(())}let c=Connection::open_with_flags(p,OpenFlags::SQLITE_OPEN_READ_ONLY)?;match a[1].as_str(){"check"=>{let x:String=c.query_row("PRAGMA integrity_check",[],|r|r.get(0))?;println!("{x}");if x!="ok"{return Err(x.into())}},"summary"=>{let mut q=c.prepare("SELECT v.root,count(CASE WHEN e.kind=0 THEN 1 END),coalesce(sum(CASE WHEN e.kind=0 THEN e.bytes END),0),count(CASE WHEN e.kind=0 AND e.allocated IS NULL THEN 1 END) FROM volumes v LEFT JOIN entries e ON e.volume=v.id GROUP BY v.id")?;let mut rows=q.query([])?;while let Some(r)=rows.next()?{println!("{} files={} logical_bytes={} unknown_allocated={}",r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,i64>(2)?,r.get::<_,i64>(3)?)}},"unique"=>{let mut q=c.prepare("SELECT volume, count(*), coalesce(sum(bytes),0), coalesce(sum(allocated),0), count(*)-count(allocated) FROM (SELECT volume,max(bytes) bytes,max(allocated) allocated FROM entries WHERE kind=0 GROUP BY volume, CASE WHEN file_id IS NULL OR file_id='' THEN 'row:'||id ELSE 'fid:'||file_id END) GROUP BY volume")?;let mut rows=q.query([])?;while let Some(r)=rows.next()?{println!("volume={} files={} logical={} allocated_known={} unknown={}",r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,i64>(2)?,r.get::<_,i64>(3)?,r.get::<_,i64>(4)?);}},"search"=>{let term=a.get(3).ok_or("Missing query")?;let mut q=c.prepare("SELECT id,bytes FROM entries WHERE instr(lower(name),lower(?))>0 LIMIT 1000")?;let mut rows=q.query([term])?;while let Some(r)=rows.next()?{println!("{}\t{}",r.get::<_,i64>(1)?,full_path(&c,r.get(0)?)?)}},_=>return Err("Unknown command".into())}Ok(())}

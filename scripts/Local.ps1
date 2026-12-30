@@ -37,7 +37,7 @@ function Setup-Qt([string]$QtDir) {
     $cargo = Find-Tool cargo @("$env:USERPROFILE\.cargo\bin\cargo.exe")
     $env:Path = "$(Split-Path $cargo);$env:Path"
     $candidates = @(); if ($QtDir) { $candidates += "$QtDir\bin\qmake.exe" } elseif ($env:QT_DIR) { $candidates += "$env:QT_DIR\bin\qmake.exe" }
-    $candidates += 'G:\ST TOOLS\Poligon_Eco\.local\qt-6.12.1\bin\qmake.exe'
+    $candidates += "$Root\.local\qt-6.12.1\bin\qmake.exe"
     $candidates += @(Get-ChildItem 'C:\Qt\*\msvc*64\bin\qmake.exe' -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | ForEach-Object FullName)
     $env:QMAKE = Find-Tool qmake $candidates
     $env:Path = "$(Split-Path $env:QMAKE);$env:Path"

@@ -1,0 +1,7 @@
+# Codex MCP configuration for SystemIndexer
+# Full access is intentionally enabled at the user's request.
+[mcp_servers.system_indexer]
+command = 'G:\SystemScaner\dist\system-indexer.exe'
+args = ['mcp', 'G:\SystemScaner\Data\index.sqlite', '--full-access', '--watch']
+startup_timeout_sec = 30
+tool_timeout_sec = 120

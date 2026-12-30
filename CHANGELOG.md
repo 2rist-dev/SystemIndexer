@@ -1,39 +1,19 @@
-# Changelog
+# Изменения
 
-## 0.6.0-alpha.2.13-r5
-- Bounded parallel content duplicate verification, byte comparison after hashing.
-- Per-volume indexed file totals and allocated-byte totals.
-- Ctrl multi-selection and copy selected paths.
-- Duplicate operation performance counters.
-- CI/CD configuration included.
+## 0.7.0-beta.1
 
-## 0.6.0-alpha.2.13-r4
-- SQLite pool, background workers, prefetch and separate Treemap.
+- Переписан основной сканер с ограниченной очередью папок и параллельным чтением каталогов.
+- Добавлены контрольные точки, отмена, пауза, продолжение и безопасная публикация новой базы.
+- Добавлен NTFS USN catch-up без требования администратора. Устаревший журнал приводит к полной сверке.
+- Добавлена автоматическая фоновая проверка изменений с блокировками для GUI, CLI и MCP.
+- Добавлены FTS5 trigram, поиск по Unicode, маскам, расширениям, диапазону размера и части пути.
+- Добавлены SQL-инструменты MCP с ограничением одной команды, параметрами, лимитами, транзакцией, dry-run и резервной копией.
+- Добавлены 11 MCP-инструментов, включая просмотр схемы, статус, историю изменений и управление обновлением.
+- Обновлён интерфейс Qt Quick. Добавлены обзор дисков, проводник, карта размеров, фильтры, отчёты, диагностика, настройки и раздел подключения ИИ.
+- Добавлены светлая тема, компактные строки, масштаб карты, горячие клавиши, экспорт загруженных строк и меню действий.
+- Добавлены проверки целостности SQLite, резервные копии перед заменой и миграция схемы до версии 3.
+- Добавлены интеграционные тесты Rust, Python MCP, автоматический create/delete для отслеживания и headless UI smoke-тесты.
 
-## 0.6.0-alpha.2.13-r6 (preview)
-- Optional persistent SQLite scan queue with transactional checkpoints and resume.
-- Absolute path exclusions in checkpoint mode; original rules required on resume.
-- Full integrity check before replacing the active database.
-- Existing parallel scanner remains available; checkpoint mode is single-threaded.
-- No USN incremental update yet. Resume is not incremental refresh of a completed index.
-- Windows compilation and GUI runtime remain unverified.
+## Важное решение
 
-## R7-dev.1 preview
-See R7-AUDIT.md for changes and limitations.
-
-## R7-dev.4
-- Parallel checkpoint metadata batches, USN reader CLI, persistent duplicate prefilter cache and QML syntax fix.
-
-## R7-dev.5
-- Conservative USN no-change fast path, selective checkpoint capture and full reconciliation fallback.
-- Parallel directory enumeration and bounded advisory hash cache.
-
-## R7-dev.6
-- Durable incremental queue, bounded directory listing, USN parent FRN diagnostics.
-
-## R7-dev.7
-- Conservative USN targeted directory reconciliation, unique same-parent rename, depth-based rollup and tree validation.
-
-## R7-dev.8
-
-See README-R7-dev8.md.
+Одна база остаётся режимом по умолчанию. Данные дисков уже разделены по volume, а общий FTS-индекс делает глобальный поиск простым. Отдельные базы для дисков будут полезны при существенно больших индексах, но потребуют отдельного слоя объединения результатов.

@@ -1,248 +1,767 @@
+
 import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import QtQuick.Dialogs
 import QtCore
 import SystemIndexer
+
 ApplicationWindow {
+    id: win
+    readonly property string versionText: backend.version()
+    title: "SystemIndexer  ·  " + versionText
+    width: 1240
+    height: 804
+    minimumWidth: 760
+    minimumHeight: 500
+    visible: true
+    color: canvas
+    font.family: "Segoe UI"
+    font.pixelSize: 14
 
+    // Theme values are shared by the navigation, forms, table and dialogs.
+    readonly property bool dark: prefs.dark
+    readonly property bool narrow: width < 1010
+    readonly property bool tight: width < 860
+    readonly property int margin: narrow ? 19 : 28
+    readonly property var diskColors:dark?["#77b1f5","#b1a1ed","#f3bc6f","#ed968b","#59d1ad","#85cfda"]:["#316db2","#7463b6","#a76b20","#c05b59","#00825d","#398391"]
+    readonly property color canvas: dark ? "#14191e" : "#fcfdfd"
+    readonly property color side: dark ? "#101419" : "#f1f4f6"
+    readonly property color field: dark ? "#1b222a" : "#ffffff"
+    readonly property color control: dark ? "#202831" : "#f6f8f9"
+    readonly property color raised: dark ? "#222b34" : "#ffffff"
+    readonly property color ink: dark ? "#eef3f5" : "#182529"
+    readonly property color muted: dark ? "#a1afbd" : "#52636f"
+    readonly property color faint: dark ? "#91a1b1" : "#60707c"
+    readonly property color divider: dark ? "#2a333c" : "#dee5e9"
+    readonly property color dividerStrong: dark ? "#394652" : "#c7d2d9"
+    readonly property color hover: dark ? "#232e36" : "#e8eff3"
+    readonly property color selectionFill: dark ? "#183a35" : "#d8f1e8"
+    readonly property color accent: dark ? "#60deba" : "#007254"
+    readonly property color accentHover: dark ? "#85edcd" : "#005d47"
+    readonly property color accentPressed: dark ? "#40c59f" : "#004b38"
+    readonly property color selectText: "#176850"
+    readonly property color primaryInk: dark ? "#0e2a22" : "#ffffff"
+    readonly property color focusRing: dark ? "#a5dfef" : "#1558a2"
+    readonly property color warn: dark ? "#f2bd70" : "#955309"
+    readonly property color bad: dark ? "#ff9d96" : "#b12929"
+    readonly property color blue: dark ? "#85b8f2" : "#2668a9"
+    readonly property color lavender: dark ? "#b6a4ed" : "#6e4eaa"
+    palette.window: canvas
+    palette.windowText: ink
+    palette.text: ink
+    palette.buttonText: ink
+    palette.base: field
+    palette.button: control
+    palette.highlight: selectText
+    palette.highlightedText: "white"
+    palette.placeholderText: muted
+    palette.toolTipBase: raised
+    palette.toolTipText: ink
 
- component ThemedBar: ScrollBar { implicitWidth:12; implicitHeight:12; contentItem: Rectangle { radius:5; color:parent.pressed?"#6998c7":win.dark?"#687586":"#8795a6" } background:Rectangle{color:win.surface;radius:5} }
- component ThemedCombo: ComboBox { id:combo; implicitWidth:125; contentItem:Text{text:parent.displayText;color:win.ink;verticalAlignment:Text.AlignVCenter;leftPadding:8;rightPadding:22} background:Rectangle{color:win.control;radius:5;border.color:win.alternate} indicator:Text{x:parent.width-20;y:(parent.height-height)/2;text:"▾";color:win.ink} delegate:ItemDelegate{required property string modelData;width:combo.width;text:modelData;contentItem:Text{text:parent.text;color:win.ink;verticalAlignment:Text.AlignVCenter} background:Rectangle{color:parent.highlighted?win.alternate:win.surface}} popup:Popup{y:parent.height;width:parent.width;implicitHeight:contentItem.implicitHeight;padding:2;background:Rectangle{color:win.surface;border.color:win.alternate;radius:5} contentItem:ListView{implicitHeight:contentHeight;model:combo.delegateModel;currentIndex:combo.highlightedIndex;clip:true}} }
- component ThemedField: TextField { color:win.ink; placeholderTextColor:win.dark?"#aab5c4":"#536174"; selectionColor:"#397dc4"; selectedTextColor:"white"; implicitHeight:36; background:Rectangle{color:win.surface;radius:5;border.color:parent.activeFocus?"#397dc4":win.alternate} }
- component ThemedSpin: SpinBox {
-   id: spin
-   editable: true
-   implicitWidth: 112; implicitHeight: 36
-   leftPadding: 8; rightPadding: 30
-   contentItem: TextInput {
-     text: spin.displayText; color: win.ink
-     font: spin.font; selectByMouse: true; readOnly: !spin.editable
-     validator: spin.validator; inputMethodHints: Qt.ImhDigitsOnly
-     horizontalAlignment: Qt.AlignLeft; verticalAlignment: Qt.AlignVCenter
-     selectionColor: "#397dc4"; selectedTextColor: "white"
-     clip: true
-   }
-   background: Rectangle { radius: 5; color: win.surface; border.color: spin.activeFocus ? "#397dc4" : win.alternate }
-   up.indicator: Rectangle {
-     x: spin.width - width - 3; y: 3; width: 24; height: (spin.height - 7)/2; radius: 3
-     color: spin.up.pressed ? "#397dc4" : win.control
-     Text { anchors.centerIn: parent; text: "+"; color: win.ink }
-   }
-   down.indicator: Rectangle {
-     x: spin.width - width - 3; y: spin.height - height - 3; width: 24; height: (spin.height - 7)/2; radius: 3
-     color: spin.down.pressed ? "#397dc4" : win.control
-     Text { anchors.centerIn: parent; text: "−"; color: win.ink }
-   }
- }
- component ThemedArea: TextArea { color:win.ink; placeholderTextColor:win.dark?"#aab5c4":"#536174"; selectionColor:"#397dc4"; selectedTextColor:"white"; background:Rectangle{color:win.surface;radius:5;border.color:win.alternate} }
- component ThemedCheck: CheckBox {
-   id: check
-   implicitHeight: 36
-   implicitWidth: Math.max(60, contentItem.implicitWidth + 40)
-   padding: 4
-   spacing: 8
-   background: Item {}
-   indicator: Rectangle {
-     x: check.leftPadding
-     y: Math.round((check.height - height) / 2)
-     width: 22; height: 22; radius: 4
-     color: check.checkState !== Qt.Unchecked ? "#285b91" : win.surface
-     border.color: check.activeFocus ? "#91caff" : (check.checked ? "#285b91" : win.ink)
-     opacity: check.enabled ? 1 : 0.45
-     Rectangle {
-       visible: check.checkState === Qt.Checked
-       x: 5; y: 10; width: 7; height: 2; radius: 1
-       color: "white"; rotation: 45; transformOrigin: Item.Left
-     }
-     Rectangle {
-       visible: check.checkState === Qt.Checked
-       x: 9; y: 14; width: 11; height: 2; radius: 1
-       color: "white"; rotation: -48; transformOrigin: Item.Left
-     }
-     Rectangle {
-       visible: check.checkState === Qt.PartiallyChecked
-       anchors.centerIn: parent; width: 12; height: 2; radius: 1; color: "white"
-     }
-   }
-   contentItem: Text {
-     text: check.text; color: win.ink; font: check.font
-     opacity: check.enabled ? 1 : 0.45
-     leftPadding: check.indicator.width + check.spacing
-     verticalAlignment: Text.AlignVCenter
-   }
- }
+    Backend { id: backend }
+    Backend { id: summaryReader }
+    Backend { id: mapReader }
+    Settings {
+        id: prefs
+        location: backend.settings()
+        property bool dark: true
+        property bool compact: false
+        property int pageSize: 200
+        property int workers: 8
+        property int batch: 8192
+        property bool autoUpdate: true
+        property int interval: 3
+        property string sortKey: "name"
+        property bool ascending: true
+        property bool foldersFirst: true
+        property real nameWidth: 280
+        property bool showMap: false
+        property string exclusions: ""
+        property bool firstSetup: true
+        property string savedRoots: ""
+    }
+    property alias preferences: prefs
+    property alias searchBox: query
+    property alias resultsView: results
+    property string mode: "overview"
+    property var setupInfo: ({})
+    property var summary: ({ rows: [] })
+    property var state: ({stats:{},info:{}})
+    property string database: ""
+    property string roots: ""
+    property string exclusions: ""
+    property bool hasDb: false
+    property bool hasCheckpoint: false
+    property bool ready: false
+    property bool busy: false
+    property bool summaryBusy: false
+    property bool mapBusy: false
+    property bool mapVisible: mode==="tree" && prefs.showMap && !query.text.trim()
+    property bool readingMore: false
+    property bool hasMore: false
+    property bool prepend: false
+    property int baseOffset: 0
+    property int offset: 0
+    property int latency: -1
+    property int firstRunSeconds: 0
+    property int revision: -1
+    property string generation: ""
+    property int lastSerial: 0
+    property int lastCheck: 0
+    property string taskName: ""
+    property string job: ""
+    property string notice: ""
+    property string problem: ""
+    property string indexError: ""
+    property string message: ""
+    property string pathText: ""
+    property string requestedAddress: ""
+    property var parentId: null
+    property var ancestors: []
+    property var rows: []
+    property var mapRows: []
+    property var history: []
+    property var future: []
+    property var scrollMemory: ({})
+    property real restoreY: 0
+    property var selected: ({})
+    property int selectionCount: Object.keys(selected).length
+    property var menuData: ({})
+    property bool showFilters: false
+    property int kind: -1
+    property string ext: ""
+    property string minMB: ""
+    property string maxMB: ""
+    property string within: ""
+    property string matchType: ""
+    property bool filtered: kind>=0 || !!ext || !!minMB || !!maxMB || !!within || !!matchType
+    property bool stale: false
+    property bool autoEnabled: prefs.autoUpdate
+    property bool indexBusy: !!state.busy && (!state.auto || !!state.paused || !!state.stats && (state.stats.elapsed_ms>=150 || state.stats.phase==="prepare"))
+    property bool paused: !!state.paused
+    property bool autoWatching: hasDb && autoEnabled && !indexError && !paused
+    property string activity: indexError ? "Требует внимания" : paused ? "На паузе" :
+        indexBusy ? phaseText(state.stats.phase) : !hasDb ? "Нет индекса" : state.external ? "В другом процессе" :
+        autoEnabled ? "Отслеживание включено" : "Автообновление выкл."
+    readonly property bool listing: ["tree","search","changes","errors","sizes","empty","duplicate_candidates","verified_duplicates","tools"].indexOf(mode)!==-1
+    readonly property int rowHeight: prefs.compact ? 32 : 41
+    readonly property int pageSize: Math.min(1000,Math.max(25,prefs.pageSize))
+    readonly property var titles: ({"overview":"Обзор","search":"Результаты поиска","tree":"Проводник","changes":"Изменения","sizes":"Крупные файлы",
+        "empty":"Пустые папки","duplicate_candidates":"Дубликаты","verified_duplicates":"Дубликаты","tools":"Программы","errors":"Ошибки сканирования",
+        "scan":"Индексация","diagnostics":"Диагностика","settings":"Настройки","mcp":"Подключение ИИ"})
+    readonly property string currentTitle: titles[mode] || ""
+    readonly property var totals: {
+        var value={files:0,dirs:0,bytes:0,errors:0}
+        var data=summary.rows || []
+        for (var i=0;i<data.length;i++) {
+            value.files+=data[i].files
+            value.dirs+=data[i].dirs
+            value.bytes+=data[i].bytes
+            value.errors+=data[i].errors
+        }
+        return value
+    }
 
+    // Restore high-speed wheel scrolling with inertial continuation. Qt's
+    // default wheel step is too small for long directory listings.
+    function wheelScroll(view, delta) {
+        if (!view || !delta) return
+        var velocity=view.verticalVelocity
+        var target=-delta*16
+        if (velocity*target<0) { view.cancelFlick(); velocity=0 }
+        view.flick(0, -Math.max(-6500, Math.min(6500, target+velocity*0.65)))
+    }
+    function bytes(n, precision) {
+        if (n===undefined || n===null || isNaN(Number(n))) return "—"
+        var units=["Б","КБ","МБ","ГБ","ТБ","ПБ","ЭБ"], i=0
+        n=Number(n)
+        while (n>=1024 && i<units.length-1) { n/=1024; ++i }
+        var digits=i>0 ? (precision===undefined ? (n>=100 ? 1 : 2) : precision) : 0
+        return n.toFixed(digits).replace(".",",")+" "+units[i]
+    }
+    function number(value) { return String(value||0).replace(/\B(?=(\d{3})+(?!\d))/g,"\u00a0") }
+    function when(ts,format) { return ts ? Qt.formatDateTime(new Date(Number(ts)*1000),format || "dd.MM.yyyy  HH:mm") : "—" }
+    function localPath(url) {
+        var p=decodeURIComponent(url.toString().replace(/^file:\/\//,""))
+        if(/^\/[A-Za-z]:/.test(p)) p=p.substring(1)
+        else if(!p.startsWith("/")) p="//"+p
+        return p.replace(/\//g,"\\")
+    }
+    function phaseText(name) {
+        switch(name) {
+        case "prepare": return "Подготовка поиска"
+        case "publish": return "Сохранение индекса"
+        case "scan": return "Сканирование"
+        default: return "Проверка изменений"
+        }
+    }
+    function actionText(name) {
+        return ({created:"Создано",modified:"Изменено",removed:"Удалено",renamed:"Изменено имя"})[name] || name
+    }
+    function actionColor(name) {
+        return name==="created" ? accent : name==="removed" ? bad : name==="renamed" ? lavender : blue
+    }
+    function typeIcon(r) {
+        if (r.kind===1) return r.parent===null && !r.action ? "drive" : "folder"
+        if (r.kind===2) return "link"
+        var n=String(r.name||"").toLowerCase()
+        if (/\.(zip|7z|gz|tar|rar|zst)$/.test(n)) return "archive"
+        if (/\.(png|jpg|jpeg|webp|svg|dds|ico|gif|bmp|tif|heic)$/.test(n)) return "image"
+        if (/\.(mkv|mp4|mov|avi|webm|flv)$/.test(n)) return "video"
+        if (/\.(cpp|c|h|sql|qml|rs|py|js|json|ps1|sh|html|css|ts|toml|xml|ini|cs)$/.test(n)) return "code"
+        if (/\.(exe|msi|bat|com|appx)$/.test(n)) return "apps"
+        if (/\.(sqlite|db|sqlite3)$/.test(n)) return "database"
+        return "file"
+    }
+    function typeInk(r) {
+        var icon=typeIcon(r)
+        return icon==="folder" || icon==="archive" ? warn : icon==="drive" || icon==="database" || icon==="code" ? accent :
+               icon==="image" || icon==="video" ? lavender : icon==="apps" ? blue : muted
+    }
+    function tell(s) { notice=s; noticeTimer.restart() }
+    function copyText(text) {
+        if (!text) return
+        clipboard.text=text
+        clipboard.selectAll()
+        clipboard.copy()
+        tell("Скопировано")
+    }
+    function nativeOpen(row) {
+        var e=backend.openNative(row.path||"",row.kind===1)
+        if(e)tell(e)
+    }
+    function settingsData() {
+        return JSON.stringify({workers:prefs.workers,batch:prefs.batch,interval:prefs.interval,auto:prefs.autoUpdate,roots:roots,exclude:exclusions})
+    }
+    function setup() {
+        try {
+            var info=JSON.parse(backend.setup(settingsData()))
+            if(info.error) {indexError=info.error;return}
+            setupInfo=info
+            database=info.database
+            hasDb=info.exists
+            hasCheckpoint=info.checkpoint
+            roots=(!hasDb && prefs.savedRoots) ? prefs.savedRoots : info.roots.join("\n")
+            exclusions=(!hasDb && !hasCheckpoint) ? prefs.exclusions : info.exclude
+            ready=true
+            if(hasDb) {
+                loadSummary()
+                request(false)
+            } else {
+                mode="scan"
+                if(autoEnabled && !hasCheckpoint && roots.length && prefs.firstSetup) firstRunSeconds=10
+            }
+            updateState()
+        } catch(e){indexError=String(e);backend.log(indexError)}
+    }
+    function autoMode(yes) {
+        prefs.autoUpdate=yes
+        firstRunSeconds=0
+        var e=backend.control("auto",settingsData())
+        if(e) indexError=e
+        else {indexError=""; updateState()}
+    }
+    function stopCountdown() { firstRunSeconds=0;prefs.firstSetup=false }
+    function runIndex(action) {
+        stopCountdown()
+        if(action==="scan" && !roots.trim()) {indexError="Выберите диск или добавьте папку.";return}
+        var e=backend.control(action,settingsData())
+        if(e){indexError=e;return}
+        if(action==="scan" || action==="resume") {
+            prefs.savedRoots=roots
+            prefs.exclusions=exclusions
+        }
+        if(action==="cancel" && state.auto)autoMode(false)
+        indexError=""
+        updateState()
+    }
+    function updateState() {
+        if(!ready)return
+        var next=JSON.parse(backend.progress())
+        state=next
+        var info=next.info || {}
+        hasCheckpoint=!!info.checkpoint
+        if(next.error && next.error!==indexError) indexError=next.error
+        var finished=lastSerial!==next.serial
+        var manual=finished && !next.auto
+        lastSerial=next.serial
+        if(finished && !next.error && !next.cancelled) {
+            if(!indexBusy)indexError=""
+            if(manual) tell("Индекс обновлён")
+        }
+        if(finished && next.cancelled && !next.auto)tell("Операция отменена")
+        var newGeneration=String(info.revision_time||0)
+        var replaced=!!generation && newGeneration!==generation
+        var changed=revision>=0 && info.revision!==revision
+        revision=info.revision===undefined ? -1 : info.revision
+        generation=newGeneration
+        var newlyReady=!hasDb && !!info.exists
+        hasDb=!!info.exists
+        if(!hasDb)return
+        if(replaced || newlyReady || manual && !next.cancelled && !next.error && (next.task==="scan" || next.task==="resume")){
+            history=[];future=[];ancestors=[];scrollMemory=({});parentId=null
+            requestedAddress="";pathText="";clearSelection();restoreY=0
+            if(mode==="scan")go("overview")
+        }
+        if(changed || replaced || manual || newlyReady){
+            loadSummary()
+            if(mode==="overview" || mode==="changes" || mode==="tree" || mode==="search" || mode==="sizes") {
+                if(!busy && !searchDelay.running && !selectionCount && results.atStart && !rowMenu.visible)request(false)
+                else stale=true
+            } else if(listing) stale=true
+        }
+    }
+    function loadSummary() {
+        if(!hasDb)return
+        summaryBusy=true
+        summaryReader.start("summary","",0,1)
+    }
+    function filters() {
+        function mb(v) {return Math.round(Number(v.trim().replace(",","."))*1048576)}
+        var min=minMB.trim()?mb(minMB):0
+        var max=maxMB.trim()?mb(maxMB):null
+        if(!isFinite(min)||min<0||max!==null&&(!isFinite(max)||max<min))throw new Error("Проверьте диапазон размеров в МБ.")
+        return {name:query.text.trim(),kind:kind,ext:ext.trim(),min:min,max:max,path:within.trim(),mode:matchType,
+                parent:parentId,address:requestedAddress,sort:prefs.sortKey,ascending:prefs.ascending,foldersFirst:prefs.foldersFirst}
+    }
+    function clearFilters() { kind=-1;ext="";minMB="";maxMB="";within="";matchType="" }
+    function findNow() {
+        searchDelay.stop()
+        if(mode!=="tree") {
+            var target=query.text.trim().length || filtered ? "search" : "overview"
+            if(target!==mode) { mode=target; rows=[]; offset=0; baseOffset=0; }
+        }
+        rows=[];clearSelection();restoreY=0;message=""
+        request(false)
+    }
+    function changedQuery() {
+        backend.cancelRead()
+        busy=false;readingMore=false
+        searchDelay.restart()
+    }
+    function focusSearch() { query.forceActiveFocus();query.selectAll() }
+    function refresh() {
+        searchDelay.stop()
+        if(mode==="overview")loadSummary()
+        if(mode==="settings"||mode==="mcp"||mode==="scan"||mode==="diagnostics")return
+        request(false)
+    }
+    function go(page) {
+        if(page==="search"){if(mode!=="search"){go("overview")}focusSearch();return}
+        if(mode==="tree")rememberScroll()
+        searchDelay.stop();backend.cancelRead();mapReader.cancelRead()
+        busy=false;readingMore=false;hasMore=false;mapBusy=false
+        if(page!==mode){rows=[];baseOffset=0}
+        mode=page;offset=0;restoreY=0
+        query.text="";requestedAddress="";showFilters=false;clearFilters()
+        message="";problem="";clearSelection();stale=false;mapRows=[]
+        if(page==="tree")restoreScroll()
+        if(page==="overview")loadSummary()
+        win.contentItem.forceActiveFocus()
+        request(false)
+    }
+    function request(more,backwards,explicitJob) {
+        if(!hasDb || !ready)return
+        if(!explicitJob && !listing && mode!=="overview")return
+        if(!explicitJob && mode==="verified_duplicates")return
+        if(more && (busy||searchDelay.running||(!backwards&&!hasMore)||backwards&&baseOffset===0))return
+        if(!more){
+            backend.cancelRead();busy=false
+            if(!explicitJob && restoreY<=0)offset=0
+            if(!explicitJob && !stale)clearSelection()
+        }
+        problem="";stale=false
+        var args={}
+        if(mode==="search"||mode==="tree"){
+            try{args=filters()}catch(e){problem=String(e);return}
+        }
+        readingMore=!!more;prepend=!!backwards
+        if(more)offset=backwards ? Math.max(0,baseOffset-pageSize) : baseOffset+rows.length
+        job=explicitJob || (mode==="overview" ? "sizes" : mode)
+        busy=true
+        backend.start(job,JSON.stringify(args),offset,mode==="overview"?7:pageSize)
+        if(!more && !explicitJob)requestMap(args)
+    }
+    function requestMap(args) {
+        mapReader.cancelRead()
+        mapBusy=false;mapRows=[]
+        if(!mapVisible || !hasDb)return
+        mapBusy=true
+        mapReader.start("treemap",JSON.stringify(args||filters()),0,200)
+    }
+    function accept(v) {
+        busy=false
+        latency=v.elapsed===undefined?-1:v.elapsed
+        if(v.error){
+            problem=v.error
+            readingMore=false;requestedAddress=""
+            return
+        }
+        if(job==="diagnostics"||job==="optimize"){
+            message=v.summary || ""
+            tell(message)
+            if(job==="optimize")loadSummary()
+            return
+        }
+        if(job!==mode && !(mode==="overview"&&job==="sizes"))return
+        message=v.summary || ""
+        var incoming=v.rows||[]
+        var keep=results.contentY
+        var nextY=restoreY
+        if(readingMore){
+            if(prepend){
+                var all=incoming.concat(rows)
+                hasMore=hasMore||all.length>1200
+                baseOffset=offset
+                rows=all.slice(0,1200)
+                nextY=keep+incoming.length*rowHeight
+            }else{
+                var merged=rows.concat(incoming)
+                var drop=Math.max(0,merged.length-1200)
+                hasMore=!!v.has_more
+                rows=merged.slice(drop);baseOffset+=drop
+                nextY=Math.max(0,keep-drop*rowHeight)
+            }
+        }else{
+            rows=incoming;baseOffset=offset
+            hasMore=!!v.has_more
+        }
+        if(job==="tree"){
+            ancestors=v.ancestors||[]
+            pathText=v.address||""
+            parentId=v.parent===undefined ? null : v.parent
+            requestedAddress=""
+        }
+        readingMore=false;restoreY=0
+        results.position(nextY)
+    }
 
- component DarkButton: Button {
-   implicitHeight: 36
-   contentItem: Text { text: parent.text; font: parent.font; color: parent.enabled ? (parent.highlighted || parent.down || parent.hovered ? "#ffffff" : win.ink) : "#8993a2"; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight }
-   background: Rectangle { radius: 6; color: !parent.enabled ? win.surface : parent.down ? "#284d75" : parent.highlighted ? "#285b91" : parent.hovered ? "#465568" : win.control; border.color: parent.activeFocus ? "#91caff" : "#4a5666" }
- }
- id: win; visible:true; width:1200; height:760; minimumWidth:760; minimumHeight:500; title:"SystemIndexer " + backend.version()
- color:canvas; font.pixelSize:15
- palette.window:canvas; palette.mid:alternate; palette.dark:control; palette.light:surface; palette.placeholderText:dark?"#aab5c4":"#536174"; palette.windowText:ink; palette.base:surface; palette.alternateBase:alternate; palette.text:ink; palette.button:control; palette.buttonText:ink; palette.highlight:"#397dc4"; palette.highlightedText:"white"
- property var mapRows:[]
- property bool pendingPage:false
- property var menuRow:({})
-  function switchPage(m){if(mode===m)return;clearSelection();mode=m;offset=0;baseOffset=0;loadingMore=false;moreRows=true;pendingSearch=false;rows=[];list.positionViewAtBeginning();if(busy){if(job==="scan"||job==="discover"||job==="optimize"){pendingPage=true;return}backend.cancelRead();busy=false}refresh()}
- function wheelScroll(view,delta){var v=view.verticalVelocity;var target=-delta*16; if(v*target<0){view.cancelFlick();v=0} view.flick(0,-Math.max(-6500,Math.min(6500,target+v*0.65)))}
- function openNative(r){var e=backend.openNative(r.path||"",r.kind===1);if(e.length)note(e)}
- component RowAction: MenuItem { id: action; implicitHeight:38; contentItem:Text{text:action.text;color:action.enabled?win.ink:"#8993a2";verticalAlignment:Text.AlignVCenter;leftPadding:12} background:Rectangle{radius:4;color:action.highlighted?win.alternate:win.surface} }
- Menu{id:rowMenu;width:310;padding:5;background:Rectangle{color:win.surface;border.color:win.alternate;radius:6} RowAction{text:"Открыть в проводнике Windows";enabled:!!menuRow.path;onTriggered:openNative(menuRow)} RowAction{text:"Перейти к расположению в индексе";enabled:!!menuRow.path&&!busy;onTriggered:locate(menuRow)} RowAction{text:"Копировать путь";enabled:!!menuRow.path;onTriggered:{clipboard.text=menuRow.path;clipboard.selectAll();clipboard.copy()}} }
+    function scrollKey(){return JSON.stringify([parentId,prefs.sortKey,prefs.ascending,prefs.foldersFirst,rowHeight,pageSize])}
+    function rememberScroll(){
+        if(mode!=="tree" || query.text || filtered)return
+        var pos=Math.max(0,results.contentY)
+        var keys=Object.keys(scrollMemory)
+        if(keys.length>=128)delete scrollMemory[keys[0]]
+        scrollMemory[scrollKey()]={offset:baseOffset+Math.floor(pos/(pageSize*rowHeight))*pageSize,y:pos%(pageSize*rowHeight)}
+    }
+    function restoreScroll(){
+        var saved=scrollMemory[scrollKey()]
+        offset=saved?saved.offset:0
+        restoreY=saved?saved.y:0
+    }
+    function navigate(id,address,direction) {
+        if(!hasDb)return
+        if(mode==="tree"){
+            rememberScroll()
+            if(direction!==-1)history=history.concat([parentId]).slice(-100)
+            if(direction!==1)future=direction===-1?future.concat([parentId]):[]
+        }else{history=[];future=[]}
+        mode="tree";searchDelay.stop();query.text="";clearFilters()
+        showFilters=false;clearSelection();rows=[];mapRows=[]
+        parentId=id;requestedAddress=address || ""
+        if(!requestedAddress)restoreScroll()
+        else{restoreY=0;offset=0}
+        request(false)
+    }
+    function back() {
+        if(mode!=="tree" || !history.length)return
+        var target=history[history.length-1];history=history.slice(0,-1);navigate(target,"",-1)
+    }
+    function forward(){
+        if(mode!=="tree" || !future.length)return
+        var target=future[future.length-1];future=future.slice(0,-1);navigate(target,"",1)
+    }
+    function up(){
+        if(mode!=="tree" || parentId===null)return
+        navigate(ancestors.length>1?ancestors[ancestors.length-2].id:null)
+    }
+    function locate(row,inside){
+        if(!row.path)return
+        if(row.kind===1 && inside && row.id){navigate(row.id);return}
+        if(row.parent!==undefined){navigate(row.parent);return}
+        var path=row.path
+        if(row.kind!==1 || !inside){
+            var i=Math.max(path.lastIndexOf("\\"),path.lastIndexOf("/"))
+            path=i>2?path.substring(0,i):path.substring(0,i+1)
+        }
+        navigate(null,path)
+    }
+    function activate(row) {
+        if(mode==="errors" || row.action==="removed"){copyText(row.path);return}
+        if(mode==="tree"&&!query.text&&row.kind!==1){nativeOpen(row);return}
+        locate(row,true)
+    }
+    function clearSelection(){selected=({})}
+    function pick(row,multi) {
+        var set=multi?Object.assign({},selected):({})
+        if(multi && set[row.path])delete set[row.path]
+        else if(row.path)set[row.path]=true
+        selected=set
+    }
+    function showMenu(row) {
+        menuData=row
+        if(!selected[row.path])pick(row,false)
+        rowMenu.popup()
+    }
+    function exportCurrent(){exportDialog.open()}
+    function copySelection(){copyText(Object.keys(selected).join("\n"))}
+    function selectAllVisible(){var s={};for(var i=0;i<rows.length;i++)if(rows[i].path)s[rows[i].path]=true;selected=s}
+    function cancelQuery(){backend.cancelRead();busy=false;readingMore=false;tell("Запрос остановлен")}
+    function onEscapeKey(){
+        if(rowMenu.visible)rowMenu.close()
+        else if(selectionCount)clearSelection()
+        else if(query.text || filtered){query.text="";clearFilters();findNow()}
+        else if(showFilters)showFilters=false
+        else if(busy){backend.cancelRead();busy=false;readingMore=false;tell("Запрос остановлен")}
+        else if(mode==="tree")back()
+    }
+    function openScan(){go("scan")}
+    Component.onCompleted: setup()
+    onClosing: function(close) { prefs.sync() }
+    TextEdit { id: clipboard; visible: false; textFormat: TextEdit.PlainText }
+    Timer { id: noticeTimer; interval: 3400; onTriggered: win.notice="" }
+    Timer { id: searchDelay; interval: 170; onTriggered: win.findNow() }
+    Timer {
+        running: win.firstRunSeconds>0
+        interval: 1000; repeat: true
+        onTriggered: {if(--win.firstRunSeconds===0)win.runIndex("scan")}
+    }
+    Timer { interval: win.indexBusy ? 210 : 520; running: win.ready;repeat: true;onTriggered:win.updateState() }
+    Timer {
+        interval: 20
+        repeat: true
+        running: win.busy || win.mapBusy || win.summaryBusy
+        onTriggered: {
+            try {
+                var s=""
+                if(win.summaryBusy && (s=summaryReader.poll())){
+                    win.summaryBusy=false
+                    var info=JSON.parse(s)
+                    if(info.error)win.problem=info.error
+                    else win.summary=info
+                }
+                if(win.busy && (s=backend.poll()))win.accept(JSON.parse(s))
+                if(win.mapBusy && (s=mapReader.poll())){
+                    win.mapBusy=false
+                    var map=JSON.parse(s)
+                    if(!map.error && win.mapVisible)win.mapRows=map.rows||[]
+                    else if(map.error)win.tell(map.error)
+                }
+            }catch(e){
+                win.busy=false;win.mapBusy=false;win.summaryBusy=false;win.readingMore=false
+                win.problem=String(e);backend.log(win.problem)
+            }
+        }
+    }
+    Shortcut { sequence: "Ctrl+K"; onActivated: win.focusSearch() }
+    Shortcut { sequence: "Ctrl+F"; onActivated: win.focusSearch() }
+    Shortcut { sequence: "Ctrl+L"; onActivated: { if(win.mode!=="tree")win.go("tree"); results.focusAddress() } }
+    Shortcut { sequence: "Alt+Left"; onActivated: win.back() }
+    Shortcut { sequence: "Alt+Right"; onActivated: win.forward() }
+    Shortcut { sequence: "Alt+Up"; onActivated: win.up() }
+    Shortcut { sequence: "F5"; onActivated: win.refresh() }
+    Shortcut { sequence: "Escape"; enabled: !confirm.visible && !rowMenu.visible;onActivated: win.onEscapeKey() }
+    FileDialog {
+        id: exportDialog
+        fileMode: FileDialog.SaveFile
+        nameFilters: ["CSV (*.csv)","JSON (*.json)"]
+        onAccepted: {
+            var file=win.localPath(selectedFile)
+            if(!/\.(json|csv)$/i.test(file))file+=selectedNameFilter.index===1?".json":".csv"
+            var error=backend.exportRows(JSON.stringify(win.rows),file)
+            win.tell(error||"Экспорт завершён")
+        }
+    }
+    Menu {
+        id: rowMenu
+        width: 300
+        padding: 6
+        background: Rectangle { radius: 8; color: win.raised; border.color: win.dividerStrong }
+        component ItemAction: MenuItem {
+            id: a
+            implicitHeight: 37
+            contentItem: UiText { text: a.text; color: a.enabled ? win.ink : win.muted; leftPadding: 9 }
+            background: Rectangle { radius: 5; color: a.highlighted ? win.hover : "transparent" }
+        }
+        ItemAction { text: "Показать в Проводнике Windows";enabled: win.menuData.action!=="removed" && win.mode!=="errors";onTriggered:win.nativeOpen(win.menuData) }
+        ItemAction { text: "Перейти к папке в индексе";onTriggered:win.locate(win.menuData,false) }
+        ItemAction { text: "Копировать путь";onTriggered:win.copyText(win.menuData.path) }
+        ItemAction { text: "Копировать имя";onTriggered:win.copyText(win.menuData.name) }
+        ItemAction { text:"Копировать прежний путь";visible:!!win.menuData.previous_path;height:visible ? 37 : 0;onTriggered:win.copyText(win.menuData.previous_path) }
+    }
+    function confirmScan(){if(!hasDb)runIndex("scan");else confirm.open()}
+    Dialog {
+        id: confirm
+        title: "Перестроить индекс?"
+        modal: true
+        anchors.centerIn: parent
+        width: Math.min(490,win.width-40)
+        padding: 22
+        background: Rectangle { color: win.raised;radius: 12;border.color: win.dividerStrong }
+        header: UiText { text: confirm.title; font.pixelSize: 21;font.weight:Font.DemiBold;leftPadding:22;topPadding:20 }
+        contentItem: ColumnLayout {
+            spacing: 21
+            UiText {
+                Layout.fillWidth: true
+                text: "В новый индекс войдут только выбранные диски и папки. После проверки программа сохранит резервную копию прежней базы и заменит её. Файлы на дисках останутся без изменений."
+                wrapMode: Text.WordWrap
+                color: win.muted
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                FlatButton {text:"Отмена";onClicked:confirm.close()}
+                FlatButton {objectName:"confirm-scan";text:"Перестроить";primary:true;onClicked:{confirm.close();win.runIndex("scan")}}
+            }
+        }
+    }
 
- property bool pendingSearch:false
- property bool scoped: mode==="tree" && folderSearch.text.trim().length>0
- property bool loadingMore:false
- property bool moreRows:true
- property int baseOffset:0
- property int maxBuffered:1200
- property bool pagedMode:["advanced","sizes","empty","duplicate_candidates","tree","errors","tools"].indexOf(mode)>=0
- function queueSearch(){if(mode!=="advanced"&&mode!=="tree")return;pendingSearch=true;searchDelay.restart()}
- function resetSearch(){if(busy){if(job==="scan"||job==="discover"||job==="optimize"){pendingSearch=true;return}backend.cancelRead();busy=false}pendingSearch=false;offset=0;baseOffset=0;loadingMore=false;moreRows=true;rows=[];refresh()}
- Timer{id:searchDelay;interval:280;onTriggered:resetSearch()}
- property bool prependPage:false
- property real requestStarted:0
- property real lastLatency:0
- function more(){if(!prefs.database||!pagedMode||busy||!moreRows||pendingSearch)return;prependPage=false;loadingMore=true;offset=baseOffset+rows.length;refresh()}
- function previous(){if(!pagedMode||busy||baseOffset<=0)return;prependPage=true;loadingMore=true;offset=Math.max(0,baseOffset-prefs.pageSize);refresh()}
- function locate(r){folderSearch.text="";if(!r.path)return;if(busy){if(job!=="tree"&&job!=="advanced")return;backend.cancelRead();busy=false;}var path=r.path;if(r.kind!==1){var k=Math.max(path.lastIndexOf("\\"),path.lastIndexOf("/"));if(k<0)return;path=path.substring(0,k+1)}mode="tree";history=[];forwardHistory=[];parentId="";addressRequest=path;offset=0;baseOffset=0;loadingMore=false;refresh()}
-
- property var ancestors:[]
- property string addressRequest:""
- property alias sortKey:prefs.sortKey
- property alias ascending:prefs.ascending
- property string selectedPath:""
- property var selectedPaths: ({})
- function selectRow(path, multi){var next=multi?Object.assign({},selectedPaths):({});if(multi&&next[path])delete next[path];else if(path)next[path]=true;selectedPaths=next;selectedPath=path}
- function clearSelection(){selectedPaths=({});selectedPath=""}
- property alias nameWidth:prefs.nameWidth
- property real sizeWidth:110
- property real dateWidth:120
- property real effectiveNameWidth:Math.max(80, Math.min(nameWidth, list.width - sizeWidth - (mode==="tree"?dateWidth:0) - 100))
- property real columnGap:6
- property real mapZoom:1
- property int scanTick:0
- property bool paused:false
- property bool scanning: busy && job === "scan"
- property bool reading: busy && job !== "scan"
- property string scanStats:""
- property var driveList:[]
- property string activeScanPath:""
- property bool dark: prefs.dark
- property color surface: dark ? "#292f39" : "#ffffff"
- property color ink: dark ? "#edf1f7" : "#202631"
- property color canvas: dark ? "#20242b" : "#eef1f6"
- property color alternate: dark ? "#303744" : "#e5eaf1"
- property color control: dark ? "#353d49" : "#dce3ed"
- property var forwardHistory: []
- property string mode:"overview"; property int offset:0; property bool busy:false; property var rows:[]; property var history:[]; property string parentId:""; property string job:""; property string logText:""; property bool mapVisible:true
- property var pages:["overview","disks","advanced","sizes","empty","duplicate_candidates","verified_duplicates","disk_analysis","tree","scan","errors","tools","diagnostics","settings"]
- property var titles:["Обзор","Диски","Поиск","Крупные файлы","Пустые папки","Кандидаты в дубликаты","Проверка содержимого (лимит)","Анализ дисков","Проводник","Сканирование","Ошибки","Инструменты","Диагностика","Настройки"]
- Settings {id:prefs; location: "file:///G:/SystemScaner/Data/settings.ini"; property string database:""; property int pageSize:200; property bool dark:true; property int workers:8; property int batch:4096; property string sortKey:"size"; property bool ascending:false; property real nameWidth:220; property bool foldersFirst:true; property string exclusions:""}
- TextEdit{id:clipboard;visible:false}
- Backend{id:backend}
- Backend{id:mapBackend}
- property bool mapBusy:false
- property string mapParent:""
- function requestMap(){mapBackend.cancelRead();mapBusy=false;mapRows=[];if(mode!=="tree"||scoped||!mapVisible||!prefs.database)return;mapParent=parentId;mapBusy=true;mapBackend.start(prefs.database,"treemap",JSON.stringify({parent:parentId}),0,1)}
- Timer{interval:80;running:mapBusy;repeat:true;onTriggered:{var raw=mapBackend.poll();if(!raw.length)return;mapBusy=false;try{var v=JSON.parse(raw);if(!v.error&&mode==="tree"&&parentId===mapParent&&!scoped)mapRows=v.map||[]}catch(e){note(String(e))}}}
-
- function note(s){status.text=s;var line=new Date().toLocaleString()+"  "+s;logText=(logText+line+"\n").slice(-60000);backend.log(line)}
- function run(m,p,t){if(busy)return;if(m!=="tree"){mapBackend.cancelRead();mapBusy=false;}job=m;busy=true;requestStarted=Date.now();status.text=("Выполняется: "+(m==="scan"?"индексация":m==="discover"?"поиск базы":"чтение базы"));backend.start(p,m,t,offset,prefs.pageSize)}
- function refresh(){if(!prefs.database||mode==="settings"||mode==="scan")return;run(mode,prefs.database,mode==="tree"?JSON.stringify({parent:parentId,address:addressRequest,sort:sortKey,ascending:ascending,filter:folderSearch.text.trim(),kind:treeKind.currentIndex-1,min:Math.round(Number(treeMin.text||0)*1048576),max:Math.round(Number(treeMax.text||0)*1048576),ext:treeExt.text.trim(),foldersFirst:prefs.foldersFirst,map:mapVisible}):mode==="advanced"?JSON.stringify({name:search.text,ext:ext.text,min:Math.round(Number(minimum.text||0)*1048576),kind:kind.currentIndex-1,path:pathFilter.text,max:Math.round(Number(maximum.text||0)*1048576)}):"")}
- function tileMap(items,w,h) {
-   if (!items.length || w<=0 || h<=0) return []
-   var total=items.reduce(function(a,r){return a+Math.max(0,Number(r.bytes)||0)},0)
-   var floor=Math.min(3600,w*h/items.length*0.75), rest=w*h-floor*items.length
-   var nodes=items.map(function(r,i){return {r:r,i:i,a:floor+rest*(total?Math.max(0,Number(r.bytes)||0)/total:1/items.length)}})
-   nodes.sort(function(a,b){return b.a-a.a})
-   var out=[]
-   function split(ns,x,y,ww,hh){
-     if(ns.length===1){out.push({r:ns[0].r,i:ns[0].i,x:x,y:y,w:ww,h:hh});return}
-     var sum=ns.reduce(function(a,n){return a+n.a},0), k=1, part=ns[0].a
-     while(k<ns.length-1 && Math.abs(sum/2-part-ns[k].a)<Math.abs(sum/2-part)){part+=ns[k].a;k++}
-     var f=part/sum
-     if(ww>=hh){split(ns.slice(0,k),x,y,ww*f,hh);split(ns.slice(k),x+ww*f,y,ww*(1-f),hh)}
-     else{split(ns.slice(0,k),x,y,ww,hh*f);split(ns.slice(k),x,y+hh*f,ww,hh*(1-f))}
-   }
-   split(nodes,0,0,w,h);return out
- }
- function bytes(n){var u=["Байт","КБ","МБ","ГБ","ТБ","ПБ","ЭБ"],i=0;n=Number(n)||0;while(n>=1024&&i<u.length-1){n/=1024;i++}return n.toFixed(i?2:0)+" "+u[i]}
- function localPath(url){var p=decodeURIComponent(url.toString().replace(/^file:\/\//,""));return /^\/[A-Za-z]:/.test(p)?p.substring(1):p}
- property var scrollPositions: ({})
- function rememberScroll(){if(mode!=="tree"||scoped)return;var key=JSON.stringify([parentId,sortKey,ascending,treeKind.currentIndex,treeMin.text,treeMax.text,treeExt.text,prefs.foldersFirst]);var copy=Object.assign({},scrollPositions);if(Object.keys(copy).length>=128)delete copy[Object.keys(copy)[0]];copy[key]={offset:baseOffset+Math.floor(Math.max(0,list.contentY)/(prefs.pageSize*38))*prefs.pageSize,y:list.contentY% (prefs.pageSize*38)};scrollPositions=copy}
- function restoreScroll(){var key=JSON.stringify([parentId,sortKey,ascending,treeKind.currentIndex,treeMin.text,treeMax.text,treeExt.text,prefs.foldersFirst]);var p=scrollPositions[key];offset=p?p.offset:0;baseOffset=offset;restoreY=p?p.y:0}
- property real restoreY: -1
- FileDialog{id:exportDialog;fileMode:FileDialog.SaveFile;nameFilters:["CSV (*.csv)","JSON (*.json)"];onAccepted:{var err=backend.exportRows(JSON.stringify(rows),localPath(selectedFile));note(err.length?err:"Экспорт завершён")}}
- function enter(r){if(r.kind!==1)return;if(busy){if(job!=="tree")return;backend.cancelRead();busy=false;loadingMore=false;}rememberScroll();folderSearch.text="";forwardHistory=[];history=history.concat([parentId]);parentId=String(r.id);restoreScroll();mapRows=[];refresh()}
- Component.onCompleted:{prefs.database="";run("discover","","")}
- Timer{interval:40;running:busy;repeat:true;onTriggered:{if(job==="scan" && (++scanTick % 6 === 0)){var pr=backend.progress().split(",");if(pr.length===5)scanStats="Файлы: "+pr[0]+" | Папки: "+pr[1]+" | Ошибки: "+pr[2]+" | "+bytes(pr[3])+" | "+Math.round(Number(pr[0])/Math.max(1,Number(pr[4])))+" файлов/с";}var s=backend.poll();if(!s.length)return;busy=false;lastLatency=Date.now()-requestStarted;try{var v=JSON.parse(s);if(v.error){loadingMore=false;addressRequest="";paused=false;note("Ошибка: "+v.error);return}if(job==="drives"){driveList=v.drives||[];}else if(job==="discover"){prefs.database=v.new_path||"";if(v.exists)refresh();else note("Индекс отсутствует. Начните сканирование.")}else if(job==="scan"){paused=false;if(v.status==="cancelled"){note("Сканирование отменено. Предыдущий индекс сохранён")}else{mode="overview";offset=0;refresh()}}else{if(!pendingPage&&(job===mode||job==="optimize")&&!((job==="advanced"||job==="tree")&&pendingSearch)){var incoming=v.rows||[];moreRows=incoming.length===prefs.pageSize;if(loadingMore&&prependPage){var merged=incoming.concat(rows);var oldPos=list.contentY;var hadMore=moreRows;rows=merged.slice(0,maxBuffered);baseOffset=offset;moreRows=hadMore||merged.length>maxBuffered;list.contentY=oldPos+incoming.length*38;prependPage=false}else if(loadingMore){var combined=rows.concat(incoming);var drop=Math.max(0,combined.length-maxBuffered);var oldY=list.contentY;rows=combined.slice(drop);baseOffset+=drop;list.contentY=Math.max(0,oldY-drop*38)}else{rows=incoming;baseOffset=offset;if(restoreY>=0){var y=restoreY;restoreY=-1;Qt.callLater(function(){list.contentY=Math.max(0,Math.min(y,list.contentHeight-list.height))})}}loadingMore=false;}if(job==="tree"&&mode==="tree"&&!pendingPage){ancestors=v.ancestors||[];parentId=v.parent||"";address.text=v.address||"";addressRequest="";if(!loadingMore&&(offset===0||mapParent!==parentId))requestMap();}status.text=v.summary||("Записей в памяти: "+rows.length)}}catch(e){note(String(e))}finally{if(pendingPage&&!busy){pendingPage=false;offset=0;refresh()}else if(pendingSearch&&(mode==="advanced"||mode==="tree"))searchDelay.restart()}}}
- ColumnLayout{anchors.fill:parent;anchors.margins:14;spacing:12
- RowLayout{Layout.fillWidth:true;Label{Layout.fillWidth:true;text:prefs.database||"Data/index.sqlite";elide:Text.ElideMiddle}DarkButton{text:"Обновить";enabled:!busy;onClicked:refresh()}}
- RowLayout{Layout.fillWidth:true;Layout.fillHeight:true;spacing:14
- Rectangle{Layout.preferredWidth:win.width<900?160:220;Layout.minimumWidth:Layout.preferredWidth;Layout.maximumWidth:Layout.preferredWidth;Layout.fillHeight:true;color:win.surface;radius:10
- ColumnLayout{anchors.fill:parent;anchors.margins:10;spacing:6;Label{text:"SystemIndexer";font.pixelSize:19;font.bold:true;Layout.bottomMargin:12}
- Repeater{model:win.pages;delegate:DarkButton{required property string modelData;required property int index;Layout.fillWidth:true;Layout.preferredHeight:40;text:win.titles[index];highlighted:mode===modelData;enabled:true;onClicked:switchPage(modelData)}}Item{Layout.fillHeight:true}}}
- ColumnLayout{Layout.fillWidth:true;Layout.fillHeight:true;spacing:10
- RowLayout{visible:mode==="diagnostics";DarkButton{text:"Проверить базу";enabled:!busy;onClicked:refresh()}DarkButton{text:"Оптимизировать индексы";enabled:!busy&&prefs.database.length>0;onClicked:run("optimize",prefs.database,"")}}
- Label{text:titles[pages.indexOf(mode)];font.pixelSize:27;font.bold:true}
- RowLayout{visible:mode==="advanced";Layout.fillWidth:true;ThemedField{id:search;onTextEdited:queueSearch();Layout.fillWidth:true;placeholderText:"Имя файла";onAccepted:resetSearch()}ThemedField{id:ext;onTextEdited:queueSearch();Layout.preferredWidth:90;placeholderText:".exe"}ThemedField{id:minimum;onTextEdited:queueSearch();Layout.preferredWidth:90;placeholderText:"Мин. МБ";validator:DoubleValidator{bottom:0}}ThemedCombo{id:kind;onActivated:queueSearch();model:["Все","Файлы","Папки","Ссылки"]}DarkButton{text:"Найти";onClicked:resetSearch()}}
- RowLayout{visible:mode==="advanced";Layout.fillWidth:true;ThemedField{id:pathFilter;onTextEdited:queueSearch();Layout.fillWidth:true;placeholderText:"Часть полного пути"}ThemedField{id:maximum;onTextEdited:queueSearch();Layout.preferredWidth:130;placeholderText:"Макс. МБ";validator:DoubleValidator{bottom:0}}}
- RowLayout{visible:mode==="tree";DarkButton{text:"Назад";enabled:!busy&&history.length>0;onClicked:{rememberScroll();forwardHistory=forwardHistory.concat([parentId]);parentId=history[history.length-1];history=history.slice(0,-1);restoreScroll();refresh()}}DarkButton{text:"Вперёд";enabled:!busy&&forwardHistory.length>0;onClicked:{rememberScroll();history=history.concat([parentId]);parentId=forwardHistory[forwardHistory.length-1];forwardHistory=forwardHistory.slice(0,-1);restoreScroll();refresh()}}DarkButton{text:"Корень";enabled:!busy;onClicked:{parentId="";history=[];forwardHistory=[];offset=0;refresh()}}ThemedField{id:address;Layout.fillWidth:true;placeholderText:"Все тома / введите путь";onAccepted:{if(!busy){history=history.concat([parentId]);forwardHistory=[];addressRequest=text;offset=0;refresh()}}}ThemedCheck{text:"Карта размеров";checked:mapVisible;onToggled:{mapVisible=checked;requestMap()}}}
- RowLayout{visible:mode==="tree";Layout.fillWidth:true;ThemedField{id:folderSearch;Layout.fillWidth:true;placeholderText:"Поиск в текущей папке и подпапках: navmeshes.rpf, *.exe";onTextEdited:queueSearch();onAccepted:resetSearch()}DarkButton{text:"Очистить";onClicked:{folderSearch.text="";resetSearch()}}}
- RowLayout{visible:mode==="tree";Layout.fillWidth:true;DarkButton{text:"Все тома";enabled:!busy;onClicked:{parentId="";offset=0;refresh()}}Repeater{model:ancestors;delegate:DarkButton{required property var modelData;text:modelData.name;enabled:!busy;onClicked:{history=history.concat([parentId]);parentId=String(modelData.id);offset=0;refresh()}}}Item{Layout.fillWidth:true}}
- RowLayout{visible:mode==="tree"&&mapVisible&&!scoped;Label{text:"Масштаб карты"}Slider{background:Rectangle{x:parent.leftPadding;y:parent.topPadding+parent.availableHeight/2-2;width:parent.availableWidth;height:4;radius:2;color:win.alternate} handle:Rectangle{x:parent.leftPadding+parent.visualPosition*(parent.availableWidth-width);y:parent.topPadding+(parent.availableHeight-height)/2;width:16;height:16;radius:8;color:"#397dc4"} from:1;to:4;value:mapZoom;onMoved:mapZoom=value}Label{text:Math.round(mapZoom*100)+"%"}}
- Rectangle {
-   visible:mode==="tree"&&mapVisible&&!scoped
-   Layout.fillWidth:true
-   Layout.preferredHeight:Math.max(220,Math.min(420,win.height*0.38))
-   color:win.surface;radius:8;clip:true
-   Flickable {
-     id:mapScroll;maximumFlickVelocity:4500;flickDeceleration:1800;anchors.fill:parent;anchors.margins:4;clip:true
-     contentWidth:width;contentHeight:Math.max(height*mapZoom,Math.ceil(mapRows.length*3600/Math.max(1,contentWidth)))
-     ScrollBar.vertical:ThemedBar{}
-     ScrollBar.horizontal:ThemedBar{}
-     Item {
-       width:mapScroll.contentWidth;height:mapScroll.contentHeight
-       Repeater {
-         model:win.mapVisible && win.mode==="tree" && !win.scoped ? win.tileMap(win.mapRows,mapScroll.contentWidth,mapScroll.contentHeight) : []
-         delegate:Rectangle {
-           id:tile;required property var modelData
-           x:modelData.x;y:modelData.y;width:modelData.w;height:modelData.h
-           color:["#365e89","#476b66","#65558b","#936b48","#426d88","#80546d"][modelData.i%6]
-           border.color:hoverArea.containsMouse||selectedPath===modelData.r.path?"#ffffff":win.canvas;border.width:hoverArea.containsMouse?2:1;clip:true
-           Text {anchors.fill:parent;anchors.margins:5;visible:tile.width>=38&&tile.height>=20;color:"white";font.pixelSize:12;wrapMode:Text.WrapAnywhere;elide:Text.ElideRight;text:tile.modelData.r.name+(tile.height>=42?"\n"+win.bytes(tile.modelData.r.bytes):"")}
-           MouseArea {id:hoverArea;anchors.fill:parent;hoverEnabled:true;cursorShape:tile.modelData.r.kind===1?Qt.PointingHandCursor:Qt.ArrowCursor;onPositionChanged:function(mouse){var p=mapToItem(mapScroll,mouse.x,mouse.y);mapHover.x=Math.max(0,Math.min(mapScroll.width-mapHover.width,p.x+12));mapHover.y=Math.max(0,Math.min(mapScroll.height-mapHover.height,p.y+12));mapHover.info=tile.modelData.r} onEntered:{mapHover.info=tile.modelData.r} onExited:{mapHover.info=null} onClicked:{mapHover.info=null;selectedPath=tile.modelData.r.path;win.enter(tile.modelData.r)}}
-         }
-       }
-     }
-   }
-   Rectangle{id:mapHover;parent:mapScroll;z:100;property var info:null;visible:info!==null;width:Math.min(340,mapScroll.width);height:hoverText.implicitHeight+16;color:win.surface;border.color:win.ink;radius:5;Text{id:hoverText;anchors.fill:parent;anchors.margins:8;color:win.ink;wrapMode:Text.WrapAnywhere;text:mapHover.info?mapHover.info.name+"\n"+win.bytes(mapHover.info.bytes)+"\n"+mapHover.info.path:""}}
- }
- Label {visible:mode==="tree"&&mapVisible&&!scoped;text:"Карта 200 крупнейших объектов • малые блоки увеличены для видимости";font.pixelSize:12}
-
- Label{visible:mode==="overview";text:{var f=0,d=0,b=0;for(var i=0;i<rows.length;i++){f+=rows[i].files||0;d+=rows[i].dirs||0;b+=rows[i].bytes||0}return "Файлы: "+f+"     Папки: "+d+"     Размер: "+bytes(b)}
- font.pixelSize:19}
- ColumnLayout{visible:mode==="scan";Layout.fillWidth:true;Label{text:"Обновление единого индекса. Предыдущая база сохраняется до успешного завершения.";wrapMode:Text.WordWrap;Layout.fillWidth:true}DarkButton{text:"Обнаружить диски";enabled:!busy;onClicked:run("drives","","")}
- Flow{Layout.fillWidth:true;spacing:8;Repeater{model:driveList;delegate:ThemedCheck{required property string modelData;text:modelData;checked:roots.text.split("\n").indexOf(modelData)>=0;enabled:!busy;onToggled:{var a=roots.text.split("\n").filter(function(x){return x.length>0&&x!==modelData});if(checked)a.push(modelData);roots.text=a.join("\n")}}}}
- RowLayout{Label{text:"Потоки"}ThemedSpin{from:1;to:64;value:prefs.workers;enabled:!busy;onValueModified:prefs.workers=value}Label{text:"Размер пакета SQLite"}ThemedSpin{from:128;to:65536;stepSize:128;value:prefs.batch;enabled:!busy;onValueModified:prefs.batch=value}} Label{text:"Корни сканирования (по одному на строку; пусто — все тома)"}ScrollView{Layout.fillWidth:true;Layout.preferredHeight:Math.max(76,Math.min(220,roots.contentHeight+roots.topPadding+roots.bottomPadding+4));clip:true;ScrollBar.vertical:ThemedBar{}
-ScrollBar.horizontal.policy:ScrollBar.AlwaysOff;ThemedArea{id:roots;enabled:!busy;wrapMode:Text.WrapAnywhere;placeholderText:"C:\\"}}Label{text:"Исключения: абсолютные пути, по одному на строку"}ThemedArea{id:excludePaths;text:prefs.exclusions;onTextChanged:prefs.exclusions=text;enabled:!busy;Layout.fillWidth:true;Layout.preferredHeight:65} CheckBox{id:checkpointMode;text:"Сохранять очередь на диске";checked:true;enabled:!busy} DarkButton{text:"Возобновить сохранённое сканирование";enabled:!busy&&prefs.database.length>0;onClicked:{paused=false;scanStats="";run("scan",prefs.database,JSON.stringify({resume:true,workers:prefs.workers,exclude:excludePaths.text,batch:prefs.batch}))}} DarkButton{text:"Обновить индекс";enabled:!busy&&prefs.database.length>0;onClicked:{paused=false;scanStats="";run("scan",prefs.database,JSON.stringify({incremental:true,exclude:excludePaths.text}))}} DarkButton{text:"Начать сканирование";enabled:!busy&&prefs.database.length>0;onClicked:{activeScanPath=prefs.database;paused=false;scanStats="";run("scan",activeScanPath,JSON.stringify({roots:roots.text,workers:prefs.workers,batch:prefs.batch,checkpoint:checkpointMode.checked||excludePaths.text.trim().length>0,exclude:excludePaths.text}))}}
- RowLayout{DarkButton{text:paused?"Продолжить":"Пауза";enabled:busy&&job==="scan";onClicked:{var e=backend.control(paused?"resume":"pause");if(e.length)note(e);else paused=!paused}}DarkButton{text:"Отменить";enabled:busy&&job==="scan";onClicked:{var e=backend.control("cancel");if(e.length)note(e);else note("Запрошена отмена")}}}
- Label{text:reading?"Выполняется чтение базы (до 45 секунд)":!prefs.database.length?"Подготовка индекса":scanning?"Индексация запущена":"Готово к запуску";Layout.fillWidth:true;wrapMode:Text.WordWrap}
- Label{text:scanStats;Layout.fillWidth:true;wrapMode:Text.WordWrap}
- }
- RowLayout{visible:mode==="settings";ThemedCheck{text:"Тёмная тема";checked:prefs.dark;onToggled:prefs.dark=checked}Label{text:"Записей на странице"}ThemedSpin{from:25;to:1000;value:prefs.pageSize;onValueModified:prefs.pageSize=value}}
- RowLayout{visible:mode==="tree"&&!scoped;Layout.fillWidth:true;ThemedCombo{id:treeKind;model:["Все","Файлы","Папки","Ссылки"]}ThemedField{id:treeExt;placeholderText:".ext";Layout.preferredWidth:100}ThemedField{id:treeMin;placeholderText:"Мин. МБ";Layout.preferredWidth:90;validator:DoubleValidator{bottom:0}}ThemedField{id:treeMax;placeholderText:"Макс. МБ";Layout.preferredWidth:90;validator:DoubleValidator{bottom:0}}ThemedCheck{text:"Папки сверху";checked:prefs.foldersFirst;onToggled:prefs.foldersFirst=checked}DarkButton{text:"Применить";enabled:!busy;onClicked:{offset=0;refresh()}}DarkButton{text:"Сброс";enabled:!busy;onClicked:{treeKind.currentIndex=0;treeExt.text="";treeMin.text="";treeMax.text="";offset=0;refresh()}}}
- RowLayout{visible:mode!=="settings"&&mode!=="scan";Layout.fillWidth:true;Layout.leftMargin:7;Layout.rightMargin:19;spacing:columnGap;DarkButton{text:"Имя / том"+(mode==="tree"&&sortKey==="name"?(ascending?" ↑":" ↓"):"");enabled:mode==="tree"&&!busy;Layout.minimumWidth:effectiveNameWidth;Layout.preferredWidth:effectiveNameWidth;Layout.maximumWidth:effectiveNameWidth;onClicked:if(mode==="tree"&&!busy){ascending=sortKey==="name"?!ascending:true;sortKey="name";offset=0;refresh()}}Rectangle{Layout.minimumWidth:5;Layout.preferredWidth:5;Layout.maximumWidth:5;height:28;color:win.alternate;MouseArea{anchors.fill:parent;cursorShape:Qt.SplitHCursor;property real startX;onPressed:startX=mapToItem(win.contentItem,mouse.x,0).x;onPositionChanged:if(pressed){var x=mapToItem(win.contentItem,mouse.x,0).x;nameWidth=Math.max(100,Math.min(500,nameWidth+x-startX));startX=x}}}DarkButton{text:"Размер"+(mode==="tree"&&sortKey==="size"?(ascending?" ↑":" ↓"):"");enabled:mode==="tree"&&!busy;Layout.minimumWidth:sizeWidth;Layout.preferredWidth:sizeWidth;Layout.maximumWidth:sizeWidth;onClicked:if(mode==="tree"&&!busy){ascending=sortKey==="size"?!ascending:false;sortKey="size";offset=0;refresh()}}DarkButton{text:"Изменён"+(sortKey==="mtime"?(ascending?" ↑":" ↓"):"");visible:mode==="tree";Layout.minimumWidth:dateWidth;Layout.preferredWidth:dateWidth;Layout.maximumWidth:dateWidth;enabled:!busy;onClicked:{ascending=sortKey==="mtime"?!ascending:false;sortKey="mtime";offset=0;refresh()}}Label{text:"Путь / сведения";Layout.fillWidth:true}}
- ListView{id:list;maximumFlickVelocity:6500;flickDeceleration:2200;cacheBuffer:2200;boundsBehavior:Flickable.StopAtBounds;visible:mode!=="settings"&&mode!=="scan";Layout.fillWidth:true;Layout.fillHeight:true;clip:true;model:rows;reuseItems:true;onContentYChanged:{var ahead=Math.max(1800,Math.abs(verticalVelocity)*1.2);if(contentY+height>=contentHeight-ahead && contentHeight>height && verticalVelocity>=0)win.more();else if(contentY<ahead && verticalVelocity<0 && baseOffset>0)win.previous()}ScrollBar.vertical:ThemedBar{}
- WheelHandler{target:null;acceptedDevices:PointerDevice.Mouse;onWheel:function(event){win.wheelScroll(list,event.angleDelta.y);event.accepted=true}}
- delegate:Rectangle{required property var modelData;required property int index;width:list.width;height:38;radius:4;color:selectedPaths[modelData.path]===true?"#285b91":index%2?win.alternate:win.surface;RowLayout{anchors.fill:parent;anchors.leftMargin:7;anchors.rightMargin:19;anchors.topMargin:7;anchors.bottomMargin:7;spacing:columnGap;Label{text:(modelData.kind===1?"📁 ":modelData.kind===0?"📄 ":"")+modelData.name;elide:Text.ElideMiddle;clip:true;Layout.minimumWidth:effectiveNameWidth;Layout.preferredWidth:effectiveNameWidth;Layout.maximumWidth:effectiveNameWidth}Item{Layout.minimumWidth:5;Layout.preferredWidth:5;Layout.maximumWidth:5}Label{text:bytes(modelData.bytes);elide:Text.ElideRight;clip:true;Layout.minimumWidth:sizeWidth;Layout.preferredWidth:sizeWidth;Layout.maximumWidth:sizeWidth}Label{visible:mode==="tree";text:modelData.mtime?new Date(Number(modelData.mtime)*1000).toLocaleDateString(Qt.locale(),"dd.MM.yyyy"):"—";elide:Text.ElideRight;clip:true;Layout.minimumWidth:dateWidth;Layout.preferredWidth:dateWidth;Layout.maximumWidth:dateWidth}Label{text:modelData.path!==undefined?modelData.path:"Файлы: "+modelData.files+" / папки: "+modelData.dirs;elide:Text.ElideMiddle;clip:true;Layout.minimumWidth:0;Layout.fillWidth:true}}MouseArea{anchors.fill:parent;hoverEnabled:true;acceptedButtons:Qt.LeftButton|Qt.RightButton;onClicked:function(mouse){selectRow(modelData.path||"",(mouse.modifiers & Qt.ControlModifier)!==0);if(mouse.button===Qt.RightButton){menuRow=modelData;rowMenu.popup()}}onDoubleClicked:if(mode==="tree"&&scoped)locate(modelData);else if(mode==="tree")enter(modelData);else if(mode==="advanced")locate(modelData)}}
- } // ListView
-
- RowLayout{visible:pagedMode||mode==="verified_duplicates";DarkButton{text:"Копировать выбранные ("+Object.keys(selectedPaths).length+")";enabled:Object.keys(selectedPaths).length>0;onClicked:{clipboard.text=Object.keys(selectedPaths).join("\n");clipboard.selectAll();clipboard.copy()}}DarkButton{text:"Снять выбор";onClicked:clearSelection()}DarkButton{text:"Экспорт загруженных";enabled:!busy&&rows.length>0;onClicked:exportDialog.open()}DarkButton{text:"Загрузить предыдущие";enabled:pagedMode&&!busy&&baseOffset>0;onClicked:previous()}Label{text:"В памяти: "+rows.length+" • с позиции "+baseOffset}DarkButton{text:"Загрузить ещё";enabled:pagedMode&&!busy&&moreRows;onClicked:more()}}
- ScrollView{visible:mode==="scan"||mode==="settings";Layout.fillWidth:true;Layout.fillHeight:true;ThemedArea{text:logText;readOnly:true;wrapMode:Text.Wrap}}
- }}
- RowLayout{Layout.fillWidth:true;BusyIndicator{running:busy;visible:busy;Layout.preferredWidth:30;Layout.preferredHeight:30}Label{text:"Запрос: "+Math.round(lastLatency)+" мс"}Label{id:status;text:"Готово";Layout.fillWidth:true;elide:Text.ElideRight}}
- }
+    RowLayout {
+        anchors.fill: parent
+        spacing: 0
+        Navigation {
+            id: nav
+            app: win
+            Layout.preferredWidth: win.narrow ? 65 : 218
+            Layout.fillHeight: true
+        }
+        Rectangle { Layout.fillHeight:true;implicitWidth:1;color:win.divider }
+        ColumnLayout {
+            spacing:0
+            Layout.fillWidth:true;Layout.fillHeight:true;Layout.minimumWidth:0
+            RowLayout {
+                Layout.fillWidth:true
+                Layout.leftMargin:win.margin;Layout.rightMargin:win.margin
+                Layout.topMargin:win.narrow?16:22
+                Layout.bottomMargin:win.narrow?15:19
+                spacing:10
+                Field {
+                    id: query
+                    objectName: "query"
+                    Layout.fillWidth:true
+                    Layout.minimumWidth:100
+                    implicitHeight:44
+                    leftPadding:43;rightPadding:win.tight?42:78
+                    placeholderText: win.mode==="tree" ? "Поиск в этой папке и подпапках" : (win.tight ? "Поиск по имени" : "Найти файл или папку по имени, расширению или маске")
+                    Accessible.name: win.mode==="tree"?"Поиск в папке":"Поиск по индексу"
+                    font.pixelSize:15
+                    enabled:win.hasDb
+                    onTextEdited:win.changedQuery()
+                    onAccepted:win.findNow()
+                    Keys.onDownPressed:function(event){if(win.listing&&win.rows.length){results.focusList();event.accepted=true}}
+                    Keys.onEscapePressed:function(event){win.onEscapeKey();event.accepted=true}
+                    Glyph { name:"find";ink: query.activeFocus?win.accent:win.muted; x:14;anchors.verticalCenter:parent.verticalCenter }
+                    UiText {visible:!win.tight&&!query.text; anchors.right:parent.right;anchors.rightMargin:14;anchors.verticalCenter:parent.verticalCenter;
+                        text:"Ctrl + K";font.pixelSize:12;color:win.faint}
+                    FlatButton {
+                        objectName:"clear-query"
+                        visible:query.text.length>0
+                        width:32;height:32
+                        anchors.right:parent.right;anchors.rightMargin:6;anchors.verticalCenter:parent.verticalCenter
+                        glyph:"close";hint:"Очистить запрос";subtle:true
+                        onClicked:{query.clear();win.findNow();query.forceActiveFocus()}
+                    }
+                }
+                FlatButton {
+                    objectName:"filters"
+                    glyph:"filters";text:win.tight?"":"Фильтры"
+                    selected:win.showFilters||win.filtered
+                    hint:"Параметры поиска"
+                    enabled:win.hasDb
+                    implicitHeight:44
+                    onClicked:{
+                        if(["overview","search","tree"].indexOf(win.mode)<0)win.go("overview")
+                        win.showFilters=!win.showFilters
+                    }
+                }
+                FlatButton {
+                    objectName:"manual-refresh"
+                    glyph:"refresh";hint:"Проверить изменения на дисках"
+                    implicitHeight:44;enabled:win.hasDb&&!win.indexBusy
+                    onClicked:win.runIndex("refresh")
+                }
+            }
+            FilterStrip {
+                app:win; visible:win.showFilters && ["overview","search","tree"].indexOf(win.mode)>=0
+                Layout.fillWidth:true;Layout.leftMargin:win.margin;Layout.rightMargin:win.margin
+                Layout.bottomMargin:14
+            }
+            Rectangle { Layout.fillWidth:true;implicitHeight:1;color:win.divider }
+            Rectangle {
+                visible:!!win.problem || !!win.indexError || win.stale && win.listing
+                Layout.fillWidth:true
+                implicitHeight:Math.max(40,issue.implicitHeight+12)
+                color:win.control
+                RowLayout {
+                    anchors.fill:parent;anchors.leftMargin:win.margin;anchors.rightMargin:win.margin;spacing:10
+                    Glyph {name:win.problem||win.indexError?"alert":"refresh";ink:win.problem||win.indexError?win.warn:win.accent;implicitWidth:17;implicitHeight:17}
+                    UiText {id:issue;Layout.fillWidth:true;wrapMode:Text.Wrap; maximumLineCount:2; text:win.problem||win.indexError||"Индекс обновился. Доступны новые результаты." }
+                    FlatButton {
+                        text: win.indexError ? "К индексации" : win.problem ? "Повторить" : "Обновить"
+                        visible:!win.indexError || win.mode!=="scan"
+                        subtle:true
+                        onClicked:{if(win.indexError)win.openScan();else{win.clearSelection();win.refresh()}}
+                    }
+                    FlatButton {glyph:"close";hint:"Закрыть";subtle:true;onClicked:{win.problem="";win.indexError="";win.stale=false}}
+                }
+            }
+            Item {
+                Layout.fillWidth:true;Layout.fillHeight:true;Layout.minimumWidth:0;Layout.minimumHeight:0
+                clip:true
+                OverviewPane { app:win;anchors.fill:parent;visible:win.mode==="overview" && win.hasDb }
+                ResultsPane { id:results;app:win;anchors.fill:parent;visible:win.listing && win.hasDb }
+                ScanPane { app:win;anchors.fill:parent;visible:win.mode==="scan" }
+                SettingsPane { app:win;anchors.fill:parent;visible:["settings","diagnostics","mcp"].indexOf(win.mode)>=0 }
+                Column {
+                    visible:!win.hasDb && (win.listing||win.mode==="overview")
+                    anchors.centerIn:parent
+                    spacing:14
+                    UiText {text:win.indexBusy?"Идёт первая индексация":"Индекс ещё не создан";font.pixelSize:20;font.weight:Font.DemiBold;anchors.horizontalCenter:parent.horizontalCenter}
+                    FlatButton {text:"К индексации";onClicked:win.openScan();primary:true;anchors.horizontalCenter:parent.horizontalCenter}
+                }
+            }
+            Rectangle { Layout.fillWidth:true;implicitHeight:1;color:win.divider }
+            RowLayout {
+                Layout.fillWidth:true
+                Layout.leftMargin:win.margin;Layout.rightMargin:win.margin
+                Layout.preferredHeight:36
+                spacing:9
+                Rectangle {
+                    width:7;height:7;radius:4
+                    color:win.indexError?win.bad:win.paused?win.warn:win.indexBusy?win.blue:win.autoWatching?win.accent:win.faint
+                }
+                UiText {
+                    text:win.activity
+                    font.pixelSize:12
+                    color:win.indexError?win.bad:win.muted
+                    Layout.maximumWidth:210
+                    MouseArea {anchors.fill:parent;cursorShape:Qt.PointingHandCursor;onClicked:win.openScan()}
+                }
+                UiText {
+                    Layout.fillWidth:true
+                    font.pixelSize:12;color:win.faint
+                    text:win.indexBusy && win.state.stats ? win.state.stats.current || "" :
+                        win.state.completed ? "·  "+win.when(win.state.completed,"HH:mm:ss") :
+                        win.summary.meta && win.summary.meta.checked_at ? "·  "+win.when(win.summary.meta.checked_at) : ""
+                    elide:Text.ElideMiddle
+                }
+                UiText { text:win.busy ? "Чтение…" : win.listing && win.latency>=0 ? win.latency+" мс" : ""; color:win.muted;font.pixelSize:12 }
+                UiText {
+                    visible:win.hasDb&&!win.tight
+                    text:win.summaryBusy&&!win.summary.rows.length?"Загрузка…":win.number(win.totals.files)+" файлов"
+                    color:win.muted;font.pixelSize:12
+                }
+            }
+        }
+    }
+    Rectangle {
+        z:100
+        visible:!!win.notice
+        anchors.horizontalCenter:parent.horizontalCenter
+        anchors.bottom:parent.bottom;anchors.bottomMargin:48
+        width:Math.min(win.width-100,toast.implicitWidth+36)
+        height:toast.implicitHeight+22
+        radius:9;color:win.raised;border.color:win.dividerStrong
+        UiText {id:toast;text:win.notice;wrapMode:Text.Wrap;width:parent.width-36;anchors.centerIn:parent}
+    }
 }

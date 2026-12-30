@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "system_indexer": {
+      "command": "G:\\SystemScaner\\dist\\system-indexer.exe",
+      "args": ["mcp", "G:\\SystemScaner\\Data\\index.sqlite", "--full-access", "--watch"]
+    }
+  }
+}
