@@ -3,6 +3,7 @@
 //! transactions controlled by the caller. Each write is atomic.
 use crate::{catalog, storage, R};
 use rusqlite::{
+    fallible_iterator::FallibleIterator,
     hooks::{AuthAction, AuthContext, Authorization},
     limits::Limit,
     params_from_iter,
@@ -84,9 +85,10 @@ fn authorize(ctx: AuthContext<'_>, write: bool, dirty: &AtomicBool) -> Authoriza
     }
 }
 
-pub fn deadline(c: &Connection, seconds: u64) {
+pub fn deadline(c: &mut Connection, seconds: u64) -> R<()> {
     let end = Instant::now() + Duration::from_secs(seconds);
-    c.progress_handler(10_000, Some(move || Instant::now() >= end));
+    c.progress_handler(10_000, Some(move || Instant::now() >= end))?;
+    Ok(())
 }
 fn column(v: ValueRef<'_>) -> Value {
     match v {
@@ -182,39 +184,42 @@ pub fn execute(db: &Path, args: &Value, write: bool, limit: usize) -> R<Value> {
         (Limit::SQLITE_LIMIT_LIKE_PATTERN_LENGTH, 4096),
         (Limit::SQLITE_LIMIT_VDBE_OP, 250_000),
     ] {
-        c.set_limit(key, value);
+        c.set_limit(key, value)?;
     }
     let dirty = Arc::new(AtomicBool::new(false));
     let flag = dirty.clone();
-    let tx = c.transaction()?;
-    deadline(&tx, if write { 45 } else { 12 });
-    tx.authorizer(Some(move |ctx: AuthContext<'_>| {
+    // Hooks need exclusive access to the connection. Keep BEGIN/COMMIT
+    // outside the authorizer; every error drops this private connection and
+    // SQLite rolls its pending transaction back.
+    c.execute_batch("BEGIN")?;
+    deadline(&mut c, if write { 45 } else { 12 })?;
+    c.authorizer(Some(move |ctx: AuthContext<'_>| {
         authorize(ctx, write, &flag)
-    }));
-    let mut out = statement(&tx, args, write, limit)?;
-    tx.authorizer(None::<fn(AuthContext<'_>) -> Authorization>);
+    }))?;
+    let mut out = statement(&c, args, write, limit)?;
+    c.authorizer(None::<fn(AuthContext<'_>) -> Authorization>)?;
     let dry = write && args["dry_run"].as_bool().unwrap_or(false);
     if write {
         // Rebuild only after direct edits of the underlying file table, never
         // for notes or other auxiliary tables created by an AI client.
         if dirty.load(Ordering::Relaxed)
-            && storage::exists(&tx, "entries")?
-            && storage::exists(&tx, "index_meta")?
+            && storage::exists(&c, "entries")?
+            && storage::exists(&c, "index_meta")?
         {
-            deadline(&tx, 120);
-            catalog::totals(&tx)?;
-            tx.execute_batch(catalog::STATS)?;
+            deadline(&mut c, 120)?;
+            catalog::totals(&c)?;
+            c.execute_batch(catalog::STATS)?;
         }
-        if storage::exists(&tx, "index_meta")? {
-            tx.execute("UPDATE index_meta SET revision=revision+1,changed_at=unixepoch() WHERE singleton=1",[])?;
+        if storage::exists(&c, "index_meta")? {
+            c.execute("UPDATE index_meta SET revision=revision+1,changed_at=unixepoch() WHERE singleton=1",[])?;
         }
         out["committed"] = json!(!dry);
         out["backup"] = json!(backup);
     }
     if dry {
-        tx.rollback()?;
+        c.execute_batch("ROLLBACK")?;
     } else {
-        tx.commit()?;
+        c.execute_batch("COMMIT")?;
     }
     Ok(out)
 }

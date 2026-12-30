@@ -175,6 +175,10 @@ Flickable {
             text:"Последняя проверка  "+pane.app.when(pane.app.state.completed,"dd.MM.yyyy  HH:mm:ss")+
                 "   ·   USN: "+(pane.stats.journal||0)+"   ·   Полная сверка: "+(pane.stats.full||0)+"   ·   "+pane.app.number(pane.stats.elapsed_ms)+" мс"
         }
+        Hint {
+            visible:!!(pane.stats.fallback && pane.stats.fallback.length)
+            text:visible?"Чтение по папкам. "+pane.stats.fallback.join(" · "):""
+        }
         Hint {visible:!!pane.app.state.external;text:"Автообновление уже выполняет другой экземпляр SystemIndexer."}
         Divider{}
         RowLayout {
@@ -255,7 +259,32 @@ Flickable {
         Hint {visible:pane.app.hasCheckpoint&&!pane.active;text:"Найдена контрольная точка. Продолжите индексацию с прежними исключениями. Для другого набора папок сохраните файл index.checkpoint.sqlite отдельно."}
         RowLayout {
             visible:pane.advanced;spacing:10
-            UiText{text:"Потоки"}
+            UiText{text:"Накопитель"}
+            Choice {
+                objectName:"drive-profile"
+                label:"Профиль накопителя"
+                property var keys:["auto","ssd","hdd","network","manual"]
+                model:["Авто","SSD","HDD","Сеть","Вручную"]
+                currentIndex:Math.max(0,keys.indexOf(pane.prefs.driveProfile))
+                enabled:!pane.active
+                onActivated:function(i){pane.prefs.driveProfile=keys[i];pane.app.autoMode(pane.app.autoEnabled)}
+            }
+            UiText{text:"Чтение";Layout.leftMargin:14}
+            Choice {
+                objectName:"scan-engine"
+                Layout.preferredWidth:172
+                label:"Способ чтения"
+                property var keys:["auto","directory","mft"]
+                model:["Авто","По папкам","MFT · NTFS"]
+                currentIndex:Math.max(0,keys.indexOf(pane.prefs.scanEngine))
+                enabled:!pane.active
+                onActivated:function(i){pane.prefs.scanEngine=keys[i];pane.app.autoMode(pane.app.autoEnabled)}
+            }
+        }
+        Hint {visible:pane.advanced;text:"Для MFT нужен целый том NTFS и доступ к его метаданным. Если чтение недоступно, сканирование продолжится по папкам."}
+        RowLayout {
+            visible:pane.advanced;spacing:10
+            UiText{text:"Макс. потоков"}
             Field {
                 id:workers;Layout.preferredWidth:76;text:String(pane.prefs.workers)
                 Accessible.name:"Число потоков от 1 до 64"

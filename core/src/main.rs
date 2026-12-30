@@ -10,7 +10,7 @@ fn main() {
 
 fn run() -> R<()> {
     let a: Vec<_> = env::args().collect();
-    let usage="system-indexer scan|checkpoint DB ROOT... | resume DB | refresh DB [--full] | watch DB | mcp DB [--full-access] [--watch] | summary|check|unique DB | search DB QUERY | migrate|incremental SOURCE DEST | journal|mft ROOT | changes ROOT ID USN";
+    let usage="system-indexer scan|checkpoint DB [--profile auto|ssd|hdd|network|manual] [--engine auto|directory|mft] ROOT... | resume DB | refresh DB [--full] | watch DB | mcp DB [--full-access] [--watch] | summary|check|unique DB | search DB QUERY | migrate|incremental SOURCE DEST | journal|mft|probe ROOT | changes ROOT ID USN";
     if a.get(1).is_some_and(|s| s == "--version") {
         println!("{}", env!("CARGO_PKG_VERSION"));
         return Ok(());
@@ -34,6 +34,14 @@ fn run() -> R<()> {
             for r in records {
                 println!("{r:?}");
             }
+        }
+        #[cfg(windows)]
+        "probe" => {
+            println!(
+                "{}",
+                serde_json::json!({"profile":ntfs::profile(&a[2]),
+                "elevated":ntfs::win::elevated(),"volume":ntfs::device(&a[2]),"journal":ntfs::win::journal(&a[2]).is_ok()})
+            )
         }
         #[cfg(windows)]
         "journal" => println!("{:?}", ntfs::win::journal(&a[2])?),
@@ -86,12 +94,25 @@ fn run() -> R<()> {
         }
         "migrate" => storage::migrate(p, Path::new(arg(3)?))?,
         "scan" | "checkpoint" | "resume" => {
-            let mut roots = a[3..].to_vec();
+            let mut settings = scan::Settings::from_env();
+            let mut roots = Vec::new();
+            let mut it = a[3..].iter();
+            while let Some(item) = it.next() {
+                match item.as_str() {
+                    "--profile" => settings.profile = it.next().ok_or("Укажите профиль")?.clone(),
+                    "--engine" => {
+                        settings.engine = it.next().ok_or("Укажите режим чтения")?.clone()
+                    }
+                    s if s.starts_with("--") => {
+                        return Err(format!("Unknown option: {item}").into())
+                    }
+                    _ => roots.push(item.clone()),
+                }
+            }
             #[cfg(windows)]
             if roots.is_empty() && name != "resume" {
                 roots = system_indexer::win::roots()?;
             }
-            let settings = scan::Settings::from_env();
             match scan::build(p, &roots, name == "resume", &settings, &control) {
                 Ok(stats) => println!("{}", stats.value()),
                 Err(_) if control.cancelled() => println!("cancelled"),

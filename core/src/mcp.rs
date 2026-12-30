@@ -182,12 +182,12 @@ impl Session {
             "maintain_database" if self.full => return maintain_database(&self.path, args),
             _ => (),
         }
-        let c = storage::read(&self.path)?;
+        let mut c = storage::read(&self.path)?;
         if name == "backup_database" && self.full {
             let file = storage::backup(&c, &self.path, "mcp")?;
             return Ok(json!({"path":file,"bytes":std::fs::metadata(&file)?.len()}));
         }
-        sql::deadline(&c, 12);
+        sql::deadline(&mut c, 12)?;
         // All path components and search results are read from one snapshot.
         c.execute_batch("BEGIN")?;
         match name {

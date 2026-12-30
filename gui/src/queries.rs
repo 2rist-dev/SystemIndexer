@@ -29,14 +29,14 @@ pub fn run(
         db.execute_batch("PRAGMA optimize")?;
         return Ok(json!({"summary":"Статистика SQLite обновлена"}));
     }
-    let db = storage::read(path)?;
+    let mut db = storage::read(path)?;
     let deadline =
         Instant::now() + Duration::from_secs(if mode == "diagnostics" { 90 } else { 35 });
     let stop = cancel.clone();
     db.progress_handler(
         5000,
         Some(move || stop.load(Ordering::Acquire) || Instant::now() >= deadline),
-    );
+    )?;
     db.execute_batch("BEGIN")?;
     let args: Value = if term.is_empty() {
         json!({})

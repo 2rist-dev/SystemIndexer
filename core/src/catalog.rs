@@ -1,6 +1,9 @@
 use crate::R;
 use rusqlite::{params, Connection};
-use std::collections::{HashMap, VecDeque};
+use std::{
+    collections::{HashMap, VecDeque},
+    time::Instant,
+};
 
 pub const DERIVED: &str = include_str!("upgrade.sql");
 pub const STATS: &str = include_str!("stats.sql");
@@ -76,13 +79,37 @@ pub fn totals(db: &Connection) -> R<()> {
 }
 
 pub fn rebuild(db: &Connection) -> R<()> {
+    rebuild_timed(db, |_, _| {})
+}
+
+pub fn rebuild_timed(db: &Connection, mut report: impl FnMut(&str, u64)) -> R<()> {
+    let phase = Instant::now();
     db.execute_batch("CREATE INDEX IF NOT EXISTS parent_idx ON entries(parent);
-        CREATE INDEX IF NOT EXISTS name_idx ON entries(name COLLATE NOCASE);
         CREATE INDEX IF NOT EXISTS identity_idx ON entries(volume,file_id) WHERE file_id IS NOT NULL;")?;
+    report("indexes", phase.elapsed().as_millis() as u64);
+    let phase = Instant::now();
     totals(db)?;
+    report("totals", phase.elapsed().as_millis() as u64);
+    let phase = Instant::now();
+    // If name_idx exists, FTS5's "rebuild" may choose it as a covering
+    // index. Rowids then jump backwards, flushing tiny segments continually.
+    // Feed a new table in rowid order before creating that index. Force the
+    // same order during upgrades even if old or custom indexes are present.
+    let indexed: bool=db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='index' AND tbl_name='entries' AND sql LIKE '%name%')",[],|r|r.get(0))?;
     db.execute_batch(DERIVED)?;
+    if indexed {
+        db.execute_batch("INSERT INTO name_search(rowid,name) SELECT id,name FROM entries NOT INDEXED ORDER BY id;")?;
+    } else {
+        db.execute_batch("INSERT INTO name_search(name_search) VALUES('rebuild');")?;
+    }
+    db.execute_batch("INSERT INTO name_search(name_search,rank) VALUES('automerge',4),('crisismerge',16),('hashsize',1048576);
+CREATE INDEX IF NOT EXISTS file_size_idx ON entries(bytes,id) WHERE kind=0;
+        CREATE INDEX IF NOT EXISTS name_idx ON entries(name COLLATE NOCASE);")?;
+    report("search", phase.elapsed().as_millis() as u64);
+    let phase = Instant::now();
     db.execute_batch(STATS)?;
     db.execute_batch(LIVE)?;
+    report("statistics", phase.elapsed().as_millis() as u64);
     Ok(())
 }
 #[cfg(test)]
@@ -115,7 +142,15 @@ mod tests {
 }
 
 pub fn check_links(c: &Connection) -> R<()> {
-    let mut q=c.prepare("SELECT volume,file_id,min(id) FROM entries WHERE kind=0 AND file_id IS NOT NULL AND file_id<>'' GROUP BY volume,file_id HAVING count(*)>1 AND (min(bytes)<>max(bytes) OR min(mtime)<>max(mtime) OR min(allocated)<>max(allocated))")?;
+    let mut q = c.prepare(
+        "WITH aliases AS (
+        SELECT volume,file_id FROM entries WHERE file_id IS NOT NULL AND file_id<>''
+        GROUP BY volume,file_id HAVING count(*)>1
+    ) SELECT a.volume,a.file_id,min(e.id) FROM aliases a CROSS JOIN entries e
+    ON e.volume=a.volume AND e.file_id=a.file_id AND e.kind=0
+    GROUP BY a.volume,a.file_id HAVING min(e.bytes)<>max(e.bytes) OR min(e.mtime)<>max(e.mtime)
+        OR min(e.allocated)<>max(e.allocated) OR count(e.allocated) BETWEEN 1 AND count(*)-1",
+    )?;
     let rows = q
         .query_map([], |r| {
             Ok((

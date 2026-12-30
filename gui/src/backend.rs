@@ -105,6 +105,8 @@ fn scan_settings(v: &Value) -> Settings {
             .clamp(128, 65536) as usize,
         rules: String::new(),
         target: None,
+        profile: v["profile"].as_str().unwrap_or("auto").into(),
+        engine: v["engine"].as_str().unwrap_or("auto").into(),
     }
 }
 

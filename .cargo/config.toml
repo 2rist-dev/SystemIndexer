@@ -1,0 +1,4 @@
+# Avoid per-allocation global counters when building the trigram index.
+# No connection relies on SQLite's global high-water statistics.
+[env]
+LIBSQLITE3_FLAGS = "SQLITE_DEFAULT_MEMSTATUS=0"

@@ -3,6 +3,8 @@ pub mod cleaner;
 mod catalog;
 mod journal;
 mod listing;
+#[cfg(windows)]
+mod mft;
 pub mod mcp;
 pub mod monitor;
 pub mod ntfs;

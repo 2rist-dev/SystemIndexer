@@ -53,6 +53,44 @@ pub fn parse(mut b: &[u8]) -> Result<Vec<Record>, String> {
     }
     Ok(out)
 }
+/// Volumes must be opened by device name. A bare drive letter would open
+/// the drive-relative working directory instead.
+pub fn device(root: &str) -> Option<String> {
+    let path = root.trim_end_matches(['\\', '/']);
+    let drive = path
+        .strip_prefix(r"\\.\")
+        .or_else(|| path.strip_prefix(r"\\?\"))
+        .unwrap_or(path);
+    if drive.len() == 2 && drive.as_bytes()[0].is_ascii_alphabetic() && drive.ends_with(':') {
+        Some(format!(r"\\.\{}", drive.to_ascii_uppercase()))
+    } else if drive.starts_with("Volume{")
+        && drive.ends_with('}')
+        && path.starts_with(r"\\?\")
+        && drive.len() == 44
+        && drive[7..]
+            .trim_end_matches('}')
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() || b == b'-')
+    {
+        Some(path.to_string())
+    } else {
+        None
+    }
+}
+
+pub fn profile(root: &str) -> &'static str {
+    if root.starts_with(r"\\") && !root.starts_with(r"\\?\") && !root.starts_with(r"\\.\")
+        || root.starts_with(r"\\?\UNC\")
+    {
+        return "network";
+    }
+    #[cfg(windows)]
+    if let Some(p) = win::media(root) {
+        return p;
+    }
+    "local"
+}
+
 #[cfg(windows)]
 pub mod win {
     use super::*;
@@ -136,11 +174,113 @@ pub mod win {
             Ok(n as usize)
         }
     }
+    // Avoid costly attempts to read protected volume metadata for every drive
+    // in a non-elevated process. Never request additional privileges.
+    pub fn elevated() -> bool {
+        use windows_sys::Win32::{
+            Foundation::CloseHandle,
+            Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY},
+            System::Threading::{GetCurrentProcess, OpenProcessToken},
+        };
+        let mut token = std::ptr::null_mut();
+        let mut elevated = TOKEN_ELEVATION::default();
+        let mut len = 0;
+        // SAFETY: the process pseudo-handle is valid, all output buffers are
+        // local and live. Only the current process token is queried.
+        unsafe {
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+                return false;
+            }
+            let ok = GetTokenInformation(
+                token,
+                TokenElevation,
+                (&mut elevated as *mut TOKEN_ELEVATION).cast(),
+                std::mem::size_of_val(&elevated) as u32,
+                &mut len,
+            );
+            CloseHandle(token);
+            ok != 0 && elevated.TokenIsElevated != 0
+        }
+    }
+    pub fn media(root: &str) -> Option<&'static str> {
+        let root = root
+            .strip_prefix(r"\\?\")
+            .filter(|p| p.as_bytes().get(1) == Some(&b':'))
+            .unwrap_or(root);
+        let drive = if root.as_bytes().get(1) == Some(&b':') {
+            root.get(..2)?
+        } else {
+            root
+        };
+        let device = device(drive)?;
+        let mount = format!("{drive}\\")
+            .encode_utf16()
+            .chain(Some(0))
+            .collect::<Vec<_>>();
+        // SAFETY: NUL-terminated root stays alive through this synchronous call.
+        if unsafe { windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(mount.as_ptr()) } == 4 {
+            return Some("network");
+        }
+        let h = open(Path::new(&device), 0, 0).ok()?;
+        let mut request = [0u8; 12];
+        request[0] = 7; // StorageDeviceSeekPenaltyProperty, PropertyStandardQuery
+        let mut info = [0u8; 32];
+        let n = ioctl(&h, 0x2d1400, &mut request, &mut info).ok()?;
+        (n >= 9 && u32at(&info, 4) >= 9).then_some(if info[8] != 0 { "hdd" } else { "ssd" })
+    }
+
+    /// Read only allocated file records using the filesystem API. Windows
+    /// can skip holes, so always advance from the returned record number.
+    pub(crate) fn records(
+        root: &str,
+        mut consume: impl FnMut(u64, &[u8]) -> crate::R<()>,
+    ) -> crate::R<()> {
+        let device = device(root).ok_or("Укажите корень тома NTFS")?;
+        let h = open(Path::new(&device), 0x80000000, 0)?;
+        let mut info = [0u8; 128];
+        let n = ioctl(&h, 0x90064, &mut [], &mut info)?; // FSCTL_GET_NTFS_VOLUME_DATA
+        if n < 96 {
+            return Err("Incomplete NTFS geometry".into());
+        }
+        let size = u32at(&info, 48) as usize;
+        let valid = u64at(&info, 56);
+        if !(512..=65536).contains(&size)
+            || !size.is_power_of_two()
+            || valid % size as u64 != 0
+            || valid / (size as u64) < 16
+            || valid / (size as u64) > 0x0000_ffff_ffff_ffff
+        {
+            return Err("Invalid NTFS geometry".into());
+        }
+        let mut ordinal = valid / size as u64 - 1;
+        let mut out = vec![0u8; size + 16];
+        while ordinal >= 16 {
+            let n = ioctl(&h, 0x90068, &mut ordinal.to_le_bytes(), &mut out)?; // FSCTL_GET_NTFS_FILE_RECORD
+            if n < 12 + size || u32at(&out, 8) as usize != size {
+                return Err("Incomplete file record".into());
+            }
+            let returned = u64at(&out, 0) & 0x0000_ffff_ffff_ffff;
+            if returned > ordinal {
+                return Err("NTFS cursor moved forward".into());
+            }
+            if returned < 16 {
+                break;
+            }
+            consume(returned, &out[12..12 + size])?;
+            ordinal = returned - 1;
+        }
+        Ok(())
+    }
+
     pub fn enumerate(
         root: &str,
         mut emit: impl FnMut(Record) -> Result<(), Box<dyn std::error::Error>>,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let h = open(Path::new(root.trim_end_matches('\\')), 0x80000000, 0)?;
+        let h = open(
+            Path::new(&device(root).ok_or("Укажите корень тома NTFS")?),
+            0x80000000,
+            0,
+        )?;
         let mut input = [0u8; 24];
         input[16..24].copy_from_slice(&i64::MAX.to_le_bytes());
         let mut out = vec![0u8; 1024 * 1024];
@@ -226,6 +366,18 @@ mod tests {
         let r = parse(&b).unwrap();
         assert_eq!(r[0].id, 42);
         assert_eq!(r[0].name, "A");
+    }
+    #[test]
+    fn devices() {
+        assert_eq!(device(r"C:\"), Some(r"\\.\C:".into()));
+        assert_eq!(device(r"\\.\d:"), Some(r"\\.\D:".into()));
+        assert_eq!(
+            device(r"\\?\Volume{c38ce3e8-324f-11ee-8047-806e6f6e6963}\"),
+            Some(r"\\?\Volume{c38ce3e8-324f-11ee-8047-806e6f6e6963}".into())
+        );
+        assert!(device(r"C:\Folder").is_none());
+        assert!(device(r"\\server\share").is_none());
+        assert_eq!(profile(r"\\server\share"), "network");
     }
     #[test]
     fn malformed() {

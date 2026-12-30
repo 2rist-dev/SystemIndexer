@@ -240,7 +240,7 @@ impl Batch<'_> {
         let mut total = 0i64;
         let mut additions = vec![];
         let mut seen = 0u32;
-        readers.visit(job,page,|e|{
+        readers.visit(page,|e|{
             seen+=1;
             if seen%512==0 {self.control.checkpoint()?;}
             match e.kind {0=>{self.stats.files+=1;self.stats.bytes+=e.bytes as u64},1=>self.stats.dirs+=1,_=>()}
@@ -478,7 +478,7 @@ pub(crate) fn reconcile(
         ..Default::default()
     };
     control.report(&mut stats, start);
-    control.install(&c);
+    control.install(&mut c)?;
     storage::prepare(&mut c, db)?;
     storage::wal(&c)?;
     let rules: String = c.query_row("SELECT rules FROM scan_config", [], |r| r.get(0))?;
@@ -500,6 +500,9 @@ pub(crate) fn reconcile(
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut positions = BTreeMap::new();
     let mut inaccessible = 0u64;
+    let (profile, workers) =
+        settings.tuning(&roots.iter().map(|v| v.1.clone()).collect::<Vec<_>>());
+    stats.profile = profile;
     let mut first_jobs = Vec::new();
     let mut paths = Paths::default();
     stats.phase = "refresh".into();
@@ -564,7 +567,7 @@ pub(crate) fn reconcile(
     }
     // Process parents before journal jobs for descendants. If an ancestor
     // changes, each subsequent job is checked again before applying results.
-    first_jobs.sort_by_key(|j| j.path.components().count());
+    first_jobs.sort_by_key(|j| (j.recursive, j.path.components().count()));
     let have_jobs = !first_jobs.is_empty();
     let mut batch = Batch {
         tx: &tx,
@@ -581,10 +584,11 @@ pub(crate) fn reconcile(
     }
     if have_jobs {
         let workers = if batch.stats.full == 0 {
-            settings.workers.min(batch.queue.len().max(1))
+            workers.min(batch.queue.len().max(1))
         } else {
-            settings.workers
+            workers
         };
+        batch.stats.workers = workers;
         let readers = Readers::new(workers, exclusions);
         batch.process(&readers)?;
     }

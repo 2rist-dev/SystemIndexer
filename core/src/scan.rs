@@ -26,6 +26,8 @@ pub struct Settings {
     pub batch: usize,
     pub rules: String,
     pub target: Option<PathBuf>,
+    pub profile: String,
+    pub engine: String,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -37,10 +39,48 @@ impl Default for Settings {
             batch: 8192,
             rules: String::new(),
             target: None,
+            profile: "auto".into(),
+            engine: "auto".into(),
         }
     }
 }
 impl Settings {
+    pub fn validate(&self) -> R<()> {
+        if !matches!(
+            self.profile.as_str(),
+            "auto" | "ssd" | "hdd" | "network" | "manual"
+        ) {
+            return Err("Неизвестный профиль".into());
+        }
+        if !matches!(self.engine.as_str(), "auto" | "directory" | "mft") {
+            return Err("Неизвестный режим чтения".into());
+        }
+        Ok(())
+    }
+    pub(crate) fn tuning(&self, roots: &[String]) -> (String, usize) {
+        let n = self.workers.clamp(1, 64);
+        let profile = if self.profile == "auto" {
+            let mut kinds = roots.iter().map(|r| crate::ntfs::profile(r));
+            let first = kinds.next().unwrap_or("ssd");
+            if kinds.all(|k| k == first) {
+                first
+            } else {
+                "mixed"
+            }
+        } else {
+            self.profile.as_str()
+        };
+        let limit = match profile {
+            "hdd" => 2,
+            "network" => 4,
+            "manual" => 64,
+            _ => thread::available_parallelism()
+                .map(|v| v.get())
+                .unwrap_or(4)
+                .clamp(2, 16),
+        };
+        (profile.into(), n.min(limit))
+    }
     pub fn from_env() -> Self {
         let mut s = Self::default();
         s.workers = std::env::var("SI_WORKERS")
@@ -53,6 +93,12 @@ impl Settings {
             .and_then(|v| v.parse().ok())
             .unwrap_or(s.batch)
             .clamp(128, 65536);
+        if let Ok(profile) = std::env::var("SI_PROFILE") {
+            s.profile = profile;
+        }
+        if let Ok(engine) = std::env::var("SI_ENGINE") {
+            s.engine = engine;
+        }
         s.rules = std::env::var("SI_EXCLUDE").unwrap_or_default();
         s.target = std::env::var_os("SI_TARGET_DB").map(PathBuf::from);
         s
@@ -72,12 +118,18 @@ pub struct Stats {
     pub elapsed_ms: u64,
     pub phase: String,
     pub current: String,
+    pub workers: usize,
+    pub profile: String,
+    pub engine: String,
+    pub fallback: Vec<String>,
+    pub timings: std::collections::BTreeMap<String, u64>,
 }
 impl Stats {
     pub fn value(&self) -> Value {
         json!({"files":self.files,"dirs":self.dirs,"errors":self.errors,"bytes":self.bytes,
         "visited":self.visited,"changed":self.changed,"removed":self.removed,"journal":self.journal,"full":self.full,
-        "elapsed_ms":self.elapsed_ms,"phase":self.phase,"current":self.current})
+        "elapsed_ms":self.elapsed_ms,"phase":self.phase,"current":self.current,"workers":self.workers,
+        "profile":self.profile,"engine":self.engine,"fallback":self.fallback,"timings":self.timings})
     }
 }
 
@@ -148,9 +200,10 @@ impl Control {
         *self.progress.lock().unwrap_or_else(|e| e.into_inner()) = stats.clone();
     }
     /// Interrupt lengthy SQLite sorts too, not only directory reads.
-    pub fn install(&self, db: &Connection) {
+    pub fn install(&self, db: &mut Connection) -> R<()> {
         let current = self.clone();
-        db.progress_handler(50000, Some(move || current.checkpoint().is_err()));
+        db.progress_handler(50000, Some(move || current.checkpoint().is_err()))?;
+        Ok(())
     }
 }
 
@@ -163,19 +216,27 @@ pub(crate) struct Job {
 }
 pub(crate) enum Page {
     Buffered(Vec<Entry>),
-    Stream,
+    Stream(Receiver<io::Result<Option<Vec<Entry>>>>),
 }
 pub(crate) struct Readers {
     input: Option<Sender<Job>>,
     output: Option<Receiver<(Job, io::Result<Page>)>>,
     workers: Vec<thread::JoinHandle<()>>,
+    stopping: Arc<AtomicBool>,
     pub width: usize,
-    pub exclusions: Arc<Exclusions>,
 }
 impl Drop for Readers {
     fn drop(&mut self) {
+        self.stopping.store(true, Ordering::Release);
         self.input.take();
-        self.output.take();
+        // Drain outstanding pages (including any stream receivers) before
+        // joining, so a producer blocked on a large directory can finish.
+        if let Some(rx) = self.output.take() {
+            for page in rx {
+                drop(page)
+            }
+        }
+
         for h in self.workers.drain(..) {
             let _ = h.join();
         }
@@ -189,26 +250,47 @@ impl Readers {
         let (results, rx) = bounded(width);
         let exclusions = Arc::new(exclusions);
         let mut workers = Vec::new();
+        let stopping = Arc::new(AtomicBool::new(false));
         for _ in 0..n {
             let rx = requests.clone();
             let output = results.clone();
             let rules = exclusions.clone();
+            let stop = stopping.clone();
             workers.push(thread::spawn(move || {
                 while let Ok(job) = rx.recv() {
+                    if stop.load(Ordering::Acquire) {
+                        break;
+                    }
                     let mut v = Vec::new();
+                    let mut stream = None;
                     let result = listing::entries(&job.path, &rules, |e| {
                         if v.len() == 4096 {
-                            return Err(io::Error::other("stream"));
+                            if stream.is_none() {
+                                // Deliver the first page before waiting for capacity on
+                                // later pages. The writer drains one directory at a time.
+                                let (tx, rx) = bounded(1);
+                                output
+                                    .send((job.clone(), Ok(Page::Stream(rx))))
+                                    .map_err(|_| io::ErrorKind::BrokenPipe)?;
+                                stream = Some(tx);
+                            }
+                            if let Some(tx) = &stream {
+                                tx.send(Ok(Some(std::mem::take(&mut v))))
+                                    .map_err(|_| io::ErrorKind::BrokenPipe)?;
+                            }
                         }
                         v.push(e);
                         Ok(())
                     });
-                    let page = match result {
-                        Ok(()) => Ok(Page::Buffered(v)),
-                        Err(_) if v.len() == 4096 => Ok(Page::Stream),
-                        Err(e) => Err(e),
-                    };
-                    if output.send((job, page)).is_err() {
+                    if let Some(tx) = stream {
+                        if result.is_ok() && tx.send(Ok(Some(v))).is_err() {
+                            continue;
+                        }
+                        let _ = tx.send(result.map(|_| None));
+                    } else if output
+                        .send((job, result.map(|_| Page::Buffered(v))))
+                        .is_err()
+                    {
                         break;
                     }
                 }
@@ -218,8 +300,8 @@ impl Readers {
             input: Some(tx),
             output: Some(rx),
             workers,
+            stopping,
             width,
-            exclusions,
         }
     }
     pub fn send(&self, job: Job) -> R<()> {
@@ -229,35 +311,40 @@ impl Readers {
     pub fn recv(&self) -> R<(Job, io::Result<Page>)> {
         Ok(self.output.as_ref().unwrap().recv()?)
     }
-    pub fn visit(&self, job: &Job, page: Page, mut process: impl FnMut(Entry) -> R<()>) -> R<()> {
+    pub fn visit(&self, page: Page, mut process: impl FnMut(Entry) -> R<()>) -> R<()> {
         match page {
             Page::Buffered(entries) => {
-                for e in entries {
-                    process(e)?
+                for entry in entries {
+                    process(entry)?;
                 }
-                Ok(())
             }
-            Page::Stream => {
-                let mut failure = None;
-                let read = listing::entries(&job.path, &self.exclusions, |e| {
-                    process(e).map_err(|err| {
-                        failure = Some(err);
-                        io::Error::other("stream interrupted")
-                    })
-                });
-                if let Some(err) = failure {
-                    return Err(err);
+            Page::Stream(rx) => {
+                // EOF is explicit. A worker failure must roll back, not commit
+                // a truncated directory. Dropping rx wakes a blocked producer.
+                while let Some(entries) = rx.recv()?? {
+                    for entry in entries {
+                        process(entry)?;
+                    }
                 }
-                read?;
-                Ok(())
             }
         }
+        Ok(())
     }
 }
 
+pub(crate) const INSERT:&str="INSERT INTO entries(volume,parent,name,kind,bytes,mtime,attrs,file_id,allocated) VALUES(?,?,?,?,?,?,?,?,?)";
 pub(crate) fn add(db: &Connection, volume: i64, parent: Option<i64>, e: &Entry) -> R<i64> {
-    db.prepare_cached("INSERT INTO entries(volume,parent,name,kind,bytes,mtime,attrs,file_id,allocated) VALUES(?,?,?,?,?,?,?,?,?)")?
-        .execute(params![volume,parent,e.name,e.kind,e.bytes,e.mtime,e.attrs,e.fid,e.allocated])?;
+    db.prepare_cached(INSERT)?.execute(params![
+        volume,
+        parent,
+        e.name,
+        e.kind,
+        e.bytes,
+        e.mtime,
+        e.attrs,
+        e.fid,
+        e.allocated
+    ])?;
     Ok(db.last_insert_rowid())
 }
 
@@ -301,6 +388,7 @@ pub fn build(
     settings: &Settings,
     control: &Control,
 ) -> R<Stats> {
+    settings.validate()?;
     let exclusions = Exclusions::new(db, &settings.rules, settings.target.as_deref())?;
     if !resume {
         paths::normalized_roots(roots, &exclusions)?;
@@ -331,9 +419,9 @@ pub fn build(
     } else {
         initialize(&mut c, roots, settings, &exclusions)?;
     }
-    control.install(&c);
+    control.install(&mut c)?;
     let result = run(&mut c, settings, exclusions, control);
-    c.progress_handler(0, None::<fn() -> bool>);
+    c.progress_handler(0, None::<fn() -> bool>)?;
     if result.is_err() && control.cancelled() {
         c.execute("UPDATE scan_state SET status='cancelled'", [])?;
     }
@@ -349,55 +437,94 @@ fn run(
     let start = Instant::now();
     let mut stats=c.query_row("SELECT count(CASE WHEN kind=0 THEN 1 END),count(CASE WHEN kind=1 THEN 1 END),coalesce(sum(bytes),0),(SELECT count(*) FROM errors) FROM entries",[],
         |r|Ok(Stats{files:r.get(0)?,dirs:r.get(1)?,bytes:r.get(2)?,errors:r.get(3)?,phase:"scan".into(),..Default::default()}))?;
-    let readers = Readers::new(settings.workers, exclusions);
-    let mut last = start;
+    let roots = c
+        .prepare("SELECT root FROM volumes ORDER BY id")?
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    (stats.profile, stats.workers) = settings.tuning(&roots);
+    stats.engine = "directory".into();
     control.report(&mut stats, start);
+    // Each MFT attempt is atomic. On an unsupported volume the original queue
+    // remains intact, so even a cancelled attempt can resume by directory.
+    #[cfg(windows)]
+    if settings.engine == "mft" || (settings.engine == "auto" && crate::ntfs::win::elevated()) {
+        crate::mft::try_volumes(c, &exclusions, settings, control, &mut stats, start)?;
+    }
+    let readers = Readers::new(stats.workers, exclusions);
+    let mut last = Instant::now();
+    let mut cursor = 0i64;
+    let mut pending = 0usize;
+    let mut more = true;
+    // Keep workers busy without waiting for the slowest directory of a wave.
+    // Only remove a directory after all its children are durable in this
+    // transaction. A resumed run starts its cursor at zero, including in-flight work.
     loop {
         control.checkpoint()?;
         let tx = c.transaction()?;
         let mut written = 0;
-        let mut done = false;
-        loop {
-            let jobs = tx
-                .prepare_cached("SELECT id,volume,path FROM scan_dirs ORDER BY id LIMIT ?")?
-                .query_map([readers.width], |r| {
-                    Ok(Job {
-                        id: r.get(0)?,
-                        volume: r.get(1)?,
-                        path: PathBuf::from(r.get::<_, String>(2)?),
-                        recursive: true,
-                    })
-                })?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            let pending = jobs.len();
-            if pending == 0 {
-                done = true;
-                break;
-            }
-            for job in jobs {
-                readers.send(job)?;
-            }
-            for _ in 0..pending {
+        let mut completed = 0;
+        let batch_start = Instant::now();
+        {
+            let mut insert = tx.prepare_cached(INSERT)?;
+            let mut schedule = tx.prepare_cached("INSERT INTO scan_dirs VALUES(?,?,?)")?;
+            let mut finish = tx.prepare_cached("DELETE FROM scan_dirs WHERE id=?")?;
+            let mut fetch = tx.prepare_cached(
+                "SELECT id,volume,path FROM scan_dirs WHERE id>? ORDER BY id LIMIT ?",
+            )?;
+            loop {
+                if more && pending <= readers.width * 3 / 4 {
+                    let room = readers.width - pending;
+                    let mut rows = fetch.query(params![cursor, room])?;
+                    while let Some(row) = rows.next()? {
+                        cursor = row.get(0)?;
+                        readers.send(Job {
+                            id: cursor,
+                            volume: row.get(1)?,
+                            path: PathBuf::from(row.get::<_, String>(2)?),
+                            recursive: true,
+                        })?;
+                        pending += 1;
+                    }
+                    more = pending == readers.width;
+                }
+                if pending == 0 {
+                    break;
+                }
                 let (job, result) = readers.recv()?;
+                pending -= 1;
                 let v = job.volume;
                 match result {
                     Ok(page) => {
-                        readers.visit(&job, page, |e| {
+                        readers.visit(page, |e| {
                             if written % 512 == 0 {
                                 control.checkpoint()?;
                             }
-                            let id = add(&tx, v, Some(job.id), &e)?;
+                            insert.execute(params![
+                                v,
+                                job.id,
+                                e.name,
+                                e.kind,
+                                e.bytes,
+                                e.mtime,
+                                e.attrs,
+                                e.fid,
+                                e.allocated
+                            ])?;
                             written += 1;
                             match e.kind {
                                 0 => {
                                     stats.files += 1;
-                                    stats.bytes += e.bytes as u64
+                                    stats.bytes += e.bytes as u64;
                                 }
                                 1 => {
                                     stats.dirs += 1;
                                     let path = job.path.join(&e.name);
-                                    tx.prepare_cached("INSERT INTO scan_dirs VALUES(?,?,?)")?
-                                        .execute(params![id, v, path.to_string_lossy()])?;
+                                    schedule.execute(params![
+                                        tx.last_insert_rowid(),
+                                        v,
+                                        path.to_string_lossy()
+                                    ])?;
+                                    more = true;
                                 }
                                 _ => (),
                             }
@@ -422,37 +549,61 @@ fn run(
                     }
                 }
                 stats.visited += 1;
-                tx.prepare_cached("DELETE FROM scan_dirs WHERE id=?")?
-                    .execute([job.id])?;
+                completed += 1;
+                finish.execute([job.id])?;
                 if last.elapsed() >= Duration::from_millis(200) {
                     stats.current = job.path.to_string_lossy().into_owned();
                     control.report(&mut stats, start);
+                    last = Instant::now();
+                    control.checkpoint()?;
+                }
+                if written >= settings.batch
+                    || completed >= settings.batch
+                    || batch_start.elapsed() >= Duration::from_millis(500)
+                {
+                    break;
                 }
             }
-            if written >= settings.batch || last.elapsed() >= Duration::from_millis(200) {
-                break;
-            }
-            control.checkpoint()?;
         }
         tx.commit()?;
-        control.report(&mut stats, start);
-        last = Instant::now();
-        if done {
+        if pending == 0 && !more {
             break;
         }
     }
     drop(readers);
+    stats
+        .timings
+        .insert("enumerate_write".into(), start.elapsed().as_millis() as u64);
     control.checkpoint()?;
     stats.phase = "prepare".into();
     stats.current.clear();
     control.report(&mut stats, start);
     let tx = c.transaction()?;
+    let phase = Instant::now();
     tx.execute_batch("CREATE INDEX IF NOT EXISTS identity_idx ON entries(volume,file_id) WHERE file_id IS NOT NULL;")?;
     catalog::check_links(&tx)?;
-    catalog::rebuild(&tx)?;
+    stats
+        .timings
+        .insert("identity".into(), phase.elapsed().as_millis() as u64);
+    catalog::rebuild_timed(&tx, |phase, elapsed| {
+        stats.timings.insert(phase.into(), elapsed);
+        control.report(&mut stats, start);
+    })?;
+    let (files, dirs, bytes) = tx.query_row(
+        "SELECT sum(files),sum(dirs),sum(bytes) FROM volume_stats",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    stats.files = files;
+    stats.dirs = dirs;
+    stats.bytes = bytes;
+    let phase = Instant::now();
     control.checkpoint()?;
     tx.execute_batch("DROP TABLE scan_dirs;UPDATE index_meta SET checked_at=unixepoch();UPDATE scan_state SET status='complete';")?;
     tx.commit()?;
+    stats
+        .timings
+        .insert("commit".into(), phase.elapsed().as_millis() as u64);
     stats.phase = "complete".into();
     control.report(&mut stats, start);
     Ok(stats)
