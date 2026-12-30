@@ -25,6 +25,28 @@ Flickable {
     ScrollBar.vertical:Rail{}
     WheelHandler { target:null; acceptedDevices:PointerDevice.Mouse; onWheel:function(event){pane.app.wheelScroll(pane,event.angleDelta.y);event.accepted=true} }
     onVisibleChanged:if(visible)contentY=0
+    function adminCommand(compareOnly) {
+        function literal(s){return "'"+String(s).replace(/'/g,"''")+"'"}
+        if(/[\u2018\u2019\u201a\u201b\u0000]/.test(String(app.setupInfo.exe)+app.exclusions)){
+            app.tell("Символы пути требуют ручного ввода команды")
+            return
+        }
+        var items=selectedRoots.map(function(x){return x.trim().replace(/[\\\/]+$/,"")})
+        if(!items.length || items.some(function(x){return !/^[A-Za-z]:$/.test(x)})){
+            app.tell("Выберите целые локальные диски, без отдельных папок")
+            return
+        }
+        var args=items.map(literal)
+        if(!compareOnly) {
+            app.exclusions.split("\n").forEach(function(x){
+                var v=x.trim()
+                if(v) args.push("--exclude",literal(v))
+            })
+        }
+        app.stopCountdown()
+        app.copyText("& "+literal(app.setupInfo.exe)+(compareOnly?" compare ":" stage-mft ")+args.join(" "))
+        app.tell("Команда для PowerShell скопирована")
+    }
     function choose(root){
         app.stopCountdown()
         var next=selectedRoots.filter(function(x){return x.toLowerCase()!==root.toLowerCase()})
@@ -281,7 +303,18 @@ Flickable {
                 onActivated:function(i){pane.prefs.scanEngine=keys[i];pane.app.autoMode(pane.app.autoEnabled)}
             }
         }
-        Hint {visible:pane.advanced;text:"Для MFT нужен целый том NTFS и доступ к его метаданным. Если чтение недоступно, сканирование продолжится по папкам."}
+        Hint {visible:pane.advanced;text:(pane.app.setupInfo.elevated?"Процесс с правами администратора. ":"Обычные права. ")+
+            "Для MFT нужен доступ к целому тому NTFS. Если чтение недоступно, сканирование продолжится по папкам."}
+        ColumnLayout {
+            visible:pane.advanced && pane.prefs.scanEngine==="mft"
+            Layout.fillWidth:true
+            Hint {text:"Для отдельного запуска закройте приложение после копирования команды. Выполните её в PowerShell от имени администратора. Сравнение создаёт две временные базы. Сканирование готовит новый индекс выбранных дисков для кнопки «Продолжить»."}
+            RowLayout {
+                FlatButton {objectName:"copy-compare";text:"Скопировать сравнение";enabled:!pane.active;onClicked:pane.adminCommand(true)}
+                FlatButton {objectName:"copy-stage";text:"Скопировать сканирование";enabled:!pane.active && !pane.app.hasCheckpoint && pane.prefs.databaseLayout==="single";onClicked:pane.adminCommand(false)}
+            }
+            Hint {text:"Режим сравнения охватывает весь диск. При сканировании действуют исключения. В базе могут появиться имена ранее недоступных файлов. MCP останется с обычными правами."}
+        }
         RowLayout {
             visible:pane.advanced;spacing:10
             UiText{text:"Макс. потоков"}
@@ -299,6 +332,20 @@ Flickable {
                 onEditingFinished:{pane.prefs.batch=Math.max(128,Math.min(65536,Number(text)||8192));text=String(pane.prefs.batch);pane.app.autoMode(pane.app.autoEnabled)}
             }
         }
+        RowLayout {
+            visible:pane.advanced;spacing:10
+            UiText {text:"Сборка индекса"}
+            Choice {
+                objectName:"database-layout"
+                label:"Способ сборки базы"
+                Layout.preferredWidth:236
+                model:["Единая база","По томам · эксперимент"]
+                currentIndex:pane.prefs.databaseLayout==="per-volume"?1:0
+                enabled:!pane.active && !pane.app.hasCheckpoint
+                onActivated:function(i){pane.prefs.databaseLayout=i===1?"per-volume":"single"}
+            }
+        }
+        Hint {visible:pane.advanced && pane.prefs.databaseLayout==="per-volume";text:"Каждый том получит отдельный снимок для восстановления. Для поиска и отслеживания они объединятся в одну базу. Потребуется дополнительное место."}
         Hint {visible:pane.advanced;text:"Очередь папок сохраняется автоматически. Пауза и отмена действуют после завершения текущего пакета."}
     }
 }

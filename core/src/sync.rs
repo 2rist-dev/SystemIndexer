@@ -498,6 +498,9 @@ pub(crate) fn reconcile(
     let roots=tx.prepare("SELECT v.id,v.root,e.id,e.file_id FROM volumes v LEFT JOIN entries e ON e.volume=v.id AND e.parent IS NULL AND e.kind=1 ORDER BY v.id")?
         .query_map([],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,Option<i64>>(2)?,r.get::<_,Option<String>>(3)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    if storage::exists(&tx, "si_parts")? {
+        stats.parts = tx.query_row("SELECT count(*) FROM si_parts", [], |r| r.get(0))?;
+    }
     let mut positions = BTreeMap::new();
     let mut inaccessible = 0u64;
     let (profile, workers) =

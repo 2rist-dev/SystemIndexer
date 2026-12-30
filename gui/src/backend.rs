@@ -105,6 +105,7 @@ fn scan_settings(v: &Value) -> Settings {
             .clamp(128, 65536) as usize,
         rules: String::new(),
         target: None,
+        layout: v["layout"].as_str().unwrap_or("single").into(),
         profile: v["profile"].as_str().unwrap_or("auto").into(),
         engine: v["engine"].as_str().unwrap_or("auto").into(),
     }
@@ -228,6 +229,15 @@ fn init(state: &mut BackendRust, config: &str) -> R<Value> {
     let checkpoint = system_indexer::monitor::checkpoint(&db);
     if checkpoint.exists() {
         if let Ok(c) = storage::read(&checkpoint) {
+            if let Ok(mut q) = c.prepare("SELECT root FROM volumes ORDER BY id") {
+                if let Ok(items) = q.query_map([], |r| r.get::<_, String>(0)) {
+                    if let Ok(saved) = items.collect::<rusqlite::Result<Vec<_>>>() {
+                        if !saved.is_empty() {
+                            roots = saved;
+                        }
+                    }
+                }
+            }
             if let Ok(s) = c.query_row("SELECT rules FROM scan_config", [], |r| {
                 r.get::<_, String>(0)
             }) {
@@ -236,9 +246,13 @@ fn init(state: &mut BackendRust, config: &str) -> R<Value> {
         }
     }
     state.watcher = Some(Watcher::new(db.clone(), scan_settings(&v), auto, interval));
+    #[cfg(windows)]
+    let elevated = system_indexer::ntfs::win::elevated();
+    #[cfg(not(windows))]
+    let elevated = false;
     Ok(
         json!({"database":db,"exists":db.is_file(),"checkpoint":checkpoint.is_file(),
-        "drives":drives,"roots":roots,"exclude":rules,"exe":exe,"data":dir}),
+        "drives":drives,"roots":roots,"exclude":rules,"exe":exe,"data":dir,"elevated":elevated}),
     )
 }
 

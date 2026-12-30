@@ -26,6 +26,7 @@ pub struct Settings {
     pub batch: usize,
     pub rules: String,
     pub target: Option<PathBuf>,
+    pub layout: String,
     pub profile: String,
     pub engine: String,
 }
@@ -39,6 +40,7 @@ impl Default for Settings {
             batch: 8192,
             rules: String::new(),
             target: None,
+            layout: "single".into(),
             profile: "auto".into(),
             engine: "auto".into(),
         }
@@ -46,6 +48,9 @@ impl Default for Settings {
 }
 impl Settings {
     pub fn validate(&self) -> R<()> {
+        if !matches!(self.layout.as_str(), "single" | "per-volume") {
+            return Err("Неизвестная схема хранения".into());
+        }
         if !matches!(
             self.profile.as_str(),
             "auto" | "ssd" | "hdd" | "network" | "manual"
@@ -99,6 +104,9 @@ impl Settings {
         if let Ok(engine) = std::env::var("SI_ENGINE") {
             s.engine = engine;
         }
+        if let Ok(layout) = std::env::var("SI_DATABASE_LAYOUT") {
+            s.layout = layout;
+        }
         s.rules = std::env::var("SI_EXCLUDE").unwrap_or_default();
         s.target = std::env::var_os("SI_TARGET_DB").map(PathBuf::from);
         s
@@ -119,6 +127,7 @@ pub struct Stats {
     pub phase: String,
     pub current: String,
     pub workers: usize,
+    pub parts: usize,
     pub profile: String,
     pub engine: String,
     pub fallback: Vec<String>,
@@ -129,7 +138,7 @@ impl Stats {
         json!({"files":self.files,"dirs":self.dirs,"errors":self.errors,"bytes":self.bytes,
         "visited":self.visited,"changed":self.changed,"removed":self.removed,"journal":self.journal,"full":self.full,
         "elapsed_ms":self.elapsed_ms,"phase":self.phase,"current":self.current,"workers":self.workers,
-        "profile":self.profile,"engine":self.engine,"fallback":self.fallback,"timings":self.timings})
+        "layout":if self.parts>0{"per-volume"}else{"single"},"parts":self.parts,"profile":self.profile,"engine":self.engine,"fallback":self.fallback,"timings":self.timings})
     }
 }
 
@@ -144,6 +153,13 @@ impl Control {
     pub fn from_env() -> Self {
         Self {
             directory: std::env::var_os("SI_CONTROL").map(PathBuf::from),
+            ..Default::default()
+        }
+    }
+    pub(crate) fn child(&self) -> Self {
+        Self {
+            stop: self.stop.clone(),
+            pause: self.pause.clone(),
             ..Default::default()
         }
     }
@@ -389,6 +405,25 @@ pub fn build(
     control: &Control,
 ) -> R<Stats> {
     settings.validate()?;
+    let separate = if resume {
+        storage::exists(&storage::read(db)?, "si_generation")?
+    } else {
+        settings.layout == "per-volume"
+    };
+    if separate {
+        return crate::volumes::build(db, roots, resume, settings, control);
+    }
+    build_single(db, roots, resume, settings, control, false)
+}
+
+pub(crate) fn build_single(
+    db: &Path,
+    roots: &[String],
+    resume: bool,
+    settings: &Settings,
+    control: &Control,
+    raw: bool,
+) -> R<Stats> {
     let exclusions = Exclusions::new(db, &settings.rules, settings.target.as_deref())?;
     if !resume {
         paths::normalized_roots(roots, &exclusions)?;
@@ -415,12 +450,25 @@ pub fn build(
                     .into(),
             );
         }
+        let mut query =
+            c.prepare("SELECT name,file_id FROM entries WHERE parent IS NULL AND kind=1")?;
+        let mut rows = query.query([])?;
+        while let Some(row) = rows.next()? {
+            let root: String = row.get(0)?;
+            let expected: Option<String> = row.get(1)?;
+            let actual = Entry::stat(Path::new(&root), root.clone())?;
+            if actual.kind != 1 || (expected.is_some() && actual.fid != expected) {
+                return Err(format!("Папка или том изменились с момента остановки: {root}").into());
+            }
+        }
+        drop(rows);
+        drop(query);
         c.execute("UPDATE scan_state SET status='running'", [])?;
     } else {
         initialize(&mut c, roots, settings, &exclusions)?;
     }
     control.install(&mut c)?;
-    let result = run(&mut c, settings, exclusions, control);
+    let result = run(&mut c, settings, exclusions, control, raw);
     c.progress_handler(0, None::<fn() -> bool>)?;
     if result.is_err() && control.cancelled() {
         c.execute("UPDATE scan_state SET status='cancelled'", [])?;
@@ -433,6 +481,7 @@ fn run(
     settings: &Settings,
     exclusions: Exclusions,
     control: &Control,
+    raw: bool,
 ) -> R<Stats> {
     let start = Instant::now();
     let mut stats=c.query_row("SELECT count(CASE WHEN kind=0 THEN 1 END),count(CASE WHEN kind=1 THEN 1 END),coalesce(sum(bytes),0),(SELECT count(*) FROM errors) FROM entries",[],
@@ -574,6 +623,24 @@ fn run(
     stats
         .timings
         .insert("enumerate_write".into(), start.elapsed().as_millis() as u64);
+    if raw {
+        control.checkpoint()?;
+        let tx = c.transaction()?;
+        tx.execute_batch("DROP TABLE scan_dirs; UPDATE scan_state SET status='complete';")?;
+        tx.commit()?;
+        stats.phase = "complete".into();
+        control.report(&mut stats, start);
+        return Ok(stats);
+    }
+    finish(c, stats, control, start)
+}
+
+pub(crate) fn finish(
+    c: &mut Connection,
+    mut stats: Stats,
+    control: &Control,
+    start: Instant,
+) -> R<Stats> {
     control.checkpoint()?;
     stats.phase = "prepare".into();
     stats.current.clear();

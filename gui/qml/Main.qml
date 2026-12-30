@@ -68,6 +68,7 @@ ApplicationWindow {
         property bool dark: true
         property bool compact: false
         property int pageSize: 200
+        property string databaseLayout: "single"
         property string driveProfile: "auto"
         property string scanEngine: "auto"
         property int workers: 8
@@ -193,6 +194,8 @@ ApplicationWindow {
     }
     function phaseText(name) {
         switch(name) {
+        case "volumes": return "Создание снимков томов"
+        case "merge": return "Объединение томов"
         case "mft": return "Чтение MFT"
         case "prepare": return "Подготовка поиска"
         case "publish": return "Сохранение индекса"
@@ -236,7 +239,7 @@ ApplicationWindow {
         if(e)tell(e)
     }
     function settingsData() {
-        return JSON.stringify({profile:prefs.driveProfile,engine:prefs.scanEngine,workers:prefs.workers,batch:prefs.batch,interval:prefs.interval,auto:prefs.autoUpdate,roots:roots,exclude:exclusions})
+        return JSON.stringify({layout:prefs.databaseLayout,profile:prefs.driveProfile,engine:prefs.scanEngine,workers:prefs.workers,batch:prefs.batch,interval:prefs.interval,auto:prefs.autoUpdate,roots:roots,exclude:exclusions})
     }
     function setup() {
         try {
@@ -246,7 +249,7 @@ ApplicationWindow {
             database=info.database
             hasDb=info.exists
             hasCheckpoint=info.checkpoint
-            roots=(!hasDb && prefs.savedRoots) ? prefs.savedRoots : info.roots.join("\n")
+            roots=(!hasDb && !hasCheckpoint && prefs.savedRoots) ? prefs.savedRoots : info.roots.join("\n")
             exclusions=(!hasDb && !hasCheckpoint) ? prefs.exclusions : info.exclude
             ready=true
             if(hasDb) {

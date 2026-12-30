@@ -14,6 +14,7 @@ pub mod search;
 mod sql;
 pub mod storage;
 pub mod sync;
+pub mod volumes;
 use std::{error::Error, fs, path::Path};
 pub type R<T> = Result<T, Box<dyn Error>>;
 pub const SCHEMA:&str="CREATE TABLE volumes(id INTEGER PRIMARY KEY,root TEXT); CREATE TABLE entries(id INTEGER PRIMARY KEY,volume INTEGER,parent INTEGER,name TEXT,kind INTEGER,bytes INTEGER,mtime INTEGER,attrs INTEGER,file_id TEXT,allocated INTEGER); CREATE TABLE errors(volume INTEGER,path TEXT,message TEXT); CREATE TABLE mounts(volume INTEGER,path TEXT); CREATE TABLE scan_state(status TEXT); INSERT INTO scan_state VALUES('running'); PRAGMA user_version=1;";

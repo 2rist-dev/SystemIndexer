@@ -7,7 +7,7 @@ if ($Portable) {
     $exe = Join-Path $Root "build/portable/system-indexer.exe"
     $version = (Get-Content "$Root/VERSION" -Raw).Trim()
     if ((Native $exe @('--version')) -ne $version) { throw 'Build the current version first' }
-    foreach ($test in @("tests/indexing.py","tests/mcp_stdio.py")) { Native $PythonExe @($test,$exe) }
+    foreach ($test in @("tests/indexing.py","tests/volumes.py","tests/mcp_stdio.py")) { Native $PythonExe @($test,$exe) }
     return
 }
 Get-ChildItem tests/alpha*.py,tests/bench_batch.py | ForEach-Object { Native $PythonExe @($_.FullName) }

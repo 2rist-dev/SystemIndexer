@@ -151,7 +151,9 @@ fn parse(id: u64, b: &[u8]) -> R<Record> {
             }
             0x80 if a[9] == 0 => {
                 let sizes = if resident {
-                    (value.len() as i64, 0)
+                    // FILE_ID_BOTH_DIR_INFO reports an eight-byte aligned
+                    // size for resident data, even though it lives in the MFT.
+                    (value.len() as i64, value.len().next_multiple_of(8) as i64)
                 } else {
                     if qword(a, 16)? != 0 {
                         continue;
@@ -207,6 +209,17 @@ impl Tree {
         if rec.links == 0 && rec.names.is_empty() {
             return Ok(());
         }
+        // Children of reserved metadata directories (e.g. $Extend) are
+        // not part of the user-visible file tree and can have named streams only.
+        if !rec.directory
+            && !rec.names.is_empty()
+            && rec
+                .names
+                .iter()
+                .all(|(p, _)| p & MASK < 16 && p & MASK != 5)
+        {
+            return Ok(());
+        }
         let count = rec.names.len();
         if count == 0
             || (count != rec.links as usize
@@ -217,6 +230,12 @@ impl Tree {
         let mut attrs = rec.attrs.ok_or("Missing standard information")?;
         if rec.directory {
             attrs |= 0x10;
+        }
+        if attrs & 0x400 == 0 {
+            attrs &= !0x40000;
+        } // NTFS internal EA flag
+        if attrs == 0 {
+            attrs = 0x80;
         }
         let kind = if attrs & 0x400 != 0 {
             2
@@ -515,7 +534,7 @@ mod tests {
         let r = parse(32, &b)?;
         assert_eq!(r.reference, (1 << 48) | 32);
         assert_eq!(r.stamp, Some(123));
-        assert_eq!(r.data, Some((4, 0)));
+        assert_eq!(r.data, Some((4, 8)));
         assert_eq!(
             r.names,
             [(DIR, "Отчёт 🚀.txt".into()), (ROOT, "alias".into())]
@@ -595,6 +614,26 @@ mod tests {
             )?,
             1
         );
+        Ok(())
+    }
+    #[test]
+    fn internal_subtree_does_not_hide_user_data() -> R<()> {
+        let mut tree = Tree::default();
+        let reserved = 11 | (11 << 48);
+        tree.push(
+            parse(24, &record(true, &[(reserved, "internal", 1)], false))?,
+            "abcd",
+        )?;
+        tree.push(
+            parse(28, &record(false, &[(DIR, "sub", 1)], false))?,
+            "abcd",
+        )?;
+        tree.push(
+            parse(29, &record(false, &[(ROOT, "visible", 1)], false))?,
+            "abcd",
+        )?;
+        tree.finish("abcd", ROOT)?;
+        assert_eq!(tree.children[&ROOT].len(), 1);
         Ok(())
     }
     #[test]

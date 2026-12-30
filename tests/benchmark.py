@@ -16,6 +16,7 @@ parser.add_argument("exe", type=Path)
 parser.add_argument("roots", nargs="+")
 parser.add_argument("--runs", type=int, default=3)
 parser.add_argument("--engine", choices=["auto", "mft", "directory"], default="auto")
+parser.add_argument("--layout", choices=["single", "per-volume"], default="single")
 options = parser.parse_args()
 if not 1 <= options.runs <= 100:
     parser.error("runs must be between 1 and 100")
@@ -27,6 +28,8 @@ for _ in range(options.runs):
         env = dict(os.environ, SI_EXCLUDE=os.environ.get("SI_EXCLUDE", "") + "\n" + str(base),
                    SI_ENGINE=options.engine)
         args = [str(options.exe.resolve()), "scan", str(path)]
+        if options.layout != "single":
+            args.extend(["--database-layout", options.layout])
         started = perf_counter()
         output = subprocess.check_output([*args, *options.roots], env=env)
         elapsed = perf_counter() - started
@@ -42,6 +45,6 @@ for _ in range(options.runs):
             db.close()
         durations.append(elapsed)
         print(json.dumps(dict(seconds=round(elapsed, 4), entries=exact[0], errors=result["errors"],
-                              database_bytes=path.stat().st_size, engine=result.get("engine"),
+                              database_bytes=path.stat().st_size, total_bytes=sum(f.stat().st_size for f in base.rglob("*.sqlite")), engine=result.get("engine"),
                               phases_ms=result.get("timings"))), flush=True)
 print(json.dumps(dict(median_seconds=round(median(durations), 4), runs=len(durations))))

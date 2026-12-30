@@ -90,6 +90,7 @@ impl Exclusions {
                     ".writer.lock",
                     ".watch.lock",
                     ".backups",
+                    ".volumes",
                 ] {
                     let mut name = path.as_os_str().to_owned();
                     name.push(suffix);
