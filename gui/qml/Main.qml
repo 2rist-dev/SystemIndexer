@@ -572,7 +572,7 @@ ApplicationWindow {
         fileBusy=false
         if (v.error) { tell(v.error); return }
         if (fileCallback) { var f=fileCallback; fileCallback=null; f(v); return }
-        tell("Операция завершена"); refresh()
+        tell("Операция завершена"); runIndex("refresh"); refresh()
     }
     function pasteFiles() {
         if (!fileClipboard.paths.length) { tell("Буфер файлов пуст"); return }
@@ -581,7 +581,7 @@ ApplicationWindow {
         startFileOperation({op:"paste",sources:fileClipboard.paths,destination:destination,cut:fileClipboard.cut},function(v){
             tell((v.cut?"Перемещено объектов: ":"Скопировано объектов: ")+number(v.count))
             if (v.cut) fileClipboard={paths:[],cut:false}
-            refresh()
+            runIndex("refresh"); refresh()
         })
     }
     function trashFiles() {
