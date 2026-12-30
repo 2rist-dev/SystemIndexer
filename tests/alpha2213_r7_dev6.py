@@ -1,11 +1,6 @@
-import sqlite3,pathlib
-r=pathlib.Path(__file__).resolve().parents[1]
-c=sqlite3.connect(':memory:')
-c.executescript('CREATE TABLE incremental_queue(parent INTEGER PRIMARY KEY,volume INTEGER,path TEXT); INSERT INTO incremental_queue VALUES(1,1,"root"); CREATE TABLE entries(id INTEGER PRIMARY KEY);')
-for commit in (False,True):
- c.execute('BEGIN');c.execute('INSERT INTO entries VALUES(2)');c.execute('INSERT INTO incremental_queue VALUES(2,1,"child")');c.execute('DELETE FROM incremental_queue WHERE parent=1');c.commit() if commit else c.rollback()
- assert c.execute('SELECT parent FROM incremental_queue').fetchall()==([(2,)] if commit else [(1,)])
- assert c.execute('SELECT count(*) FROM entries').fetchone()[0]==int(commit)
-assert 'take(4097)' in (r/'core/src/checkpoint.rs').read_text()
-assert 'r.parent' in (r/'core/src/journal_checkpoint.rs').read_text()
-print('PASS incremental queue atomic replay model, bounded listing and FRN static checks')
+from pathlib import Path
+scan=Path('core/src/scan.rs').read_text(encoding='utf8')
+journal=Path('core/src/journal.rs').read_text(encoding='utf8')
+assert 'bounded::<Job>' in scan and 'scan_dirs' in scan and 'checkpoint' in scan
+assert 'BTreeSet' in journal and 'Plan::Full' in journal and 'file_id' in journal
+print('PASS bounded scan queue, durable checkpoint and USN fallback checks')

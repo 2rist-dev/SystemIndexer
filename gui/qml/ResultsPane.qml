@@ -360,7 +360,7 @@ Item {
                                 var ext=row.r.name.lastIndexOf(".")
                                 return ext<=0?"Файл":row.r.name.slice(ext+1).toUpperCase()
                             }
-                            color:row.chosen?pane.app.ink:pane.app.muted;elide:Text.ElideMiddle;font.pixelSize:13
+                            color:row.chosen?pane.app.ink:pane.app.muted;elide:Text.ElideMiddle;horizontalAlignment:Text.AlignLeft;font.pixelSize:13
                         }
                         UiText {visible:pane.errors;Layout.preferredWidth:body.width*0.31;text:row.r.info||"";color:pane.app.warn;font.pixelSize:13}
                         UiText {visible:pane.dates;Layout.preferredWidth:pane.dateWidth;text:pane.app.when(row.r.mtime);color:pane.app.muted;font.pixelSize:13}

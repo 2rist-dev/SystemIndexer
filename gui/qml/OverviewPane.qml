@@ -156,7 +156,7 @@ Flickable {
                             Glyph {name:pane.app.typeIcon(big.modelData);ink:pane.app.typeInk(big.modelData);implicitWidth:19;implicitHeight:19}
                             UiText {text:big.modelData.name;Layout.fillWidth:true;Layout.minimumWidth:0;elide:Text.ElideMiddle}
                         }
-                        UiText {text:big.modelData.path.slice(0,Math.max(0,big.modelData.path.length-big.modelData.name.length));Layout.fillWidth:true;Layout.minimumWidth:0;color:pane.app.muted;elide:Text.ElideMiddle;font.pixelSize:13}
+                        UiText {text:big.modelData.path.slice(0,Math.max(0,big.modelData.path.length-big.modelData.name.length));Layout.fillWidth:true;Layout.minimumWidth:0;color:pane.app.muted;elide:Text.ElideRight;horizontalAlignment:Text.AlignLeft;clip:true;font.pixelSize:13}
                         UiText {text:pane.app.bytes(big.modelData.bytes);Layout.preferredWidth:pane.colSize;horizontalAlignment:Text.AlignRight;font.weight:Font.Medium}
                         Glyph {name:"right";Layout.preferredWidth:17;Layout.preferredHeight:17;ink:big.hovered?pane.app.accent:pane.app.faint}
                     }

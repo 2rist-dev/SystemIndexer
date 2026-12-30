@@ -97,6 +97,7 @@ ApplicationWindow {
     property bool busy: false
     property bool summaryBusy: false
     property bool mapBusy: false
+    property string mapKey: ""
     property bool mapVisible: mode==="tree" && prefs.showMap && !query.text.trim()
     property bool readingMore: false
     property bool hasMore: false
@@ -384,9 +385,15 @@ ApplicationWindow {
         if(!more && !explicitJob)requestMap(args)
     }
     function requestMap(args) {
+        if(!mapVisible || !hasDb) {
+            mapReader.cancelRead()
+            mapBusy=false;mapRows=[];mapKey=""
+            return
+        }
+        var key=JSON.stringify({mode:mode,args:args||{},revision:revision})
+        if(key===mapKey && (mapBusy || mapRows.length))return
+        mapKey=key
         mapReader.cancelRead()
-        mapBusy=false;mapRows=[]
-        if(!mapVisible || !hasDb)return
         mapBusy=true
         mapReader.start("treemap",JSON.stringify(args||filters()),0,200)
     }
