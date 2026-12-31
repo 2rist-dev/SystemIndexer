@@ -134,6 +134,158 @@ fn busy_writer_and_restart_preserve_updates_even_if_monitoring_off() -> R<()> {
     storage::check(&c, true)
 }
 
+#[test]
+fn corrupt_request_does_not_block_other_file_operations() -> R<()> {
+    let d = tempfile::tempdir()?;
+    let root = d.path().join("root");
+    let db = d.path().join("index.sqlite");
+    fs::create_dir(&root)?;
+    build(&db, &root)?;
+    let dir = storage::sibling(&db, ".updates");
+    fs::create_dir(&dir)?;
+    fs::write(dir.join("folders-000.json"), b"[")?;
+    fs::write(dir.join("folders-001.json"), serde_json::to_vec(&[&root])?)?;
+    fs::write(root.join("ok.txt"), b"ok")?;
+    let w = Watcher::new(db.clone(), Settings::default(), false, 300);
+    let c = storage::read(&db)?;
+    wait_for(|| w.status()["info"]["revision"] == 2, "recovered queue");
+    assert!(w.status()["error"].as_str().unwrap().contains("очереди"));
+    assert!(search::resolve(&c, &root.join("ok.txt").display().to_string()).is_ok());
+    assert!(!dir.join("folders-001.json").exists());
+    assert_eq!(fs::read(fs::read_dir(dir)?.next().unwrap()?.path())?, b"[");
+    storage::check(&c, true)
+}
+
+#[cfg(windows)]
+#[test]
+fn clients_handover_and_follow_a_replaced_index() -> R<()> {
+    let d = tempfile::tempdir()?;
+    let db = d.path().join("index.sqlite");
+    let first = d.path().join("first");
+    let second = d.path().join("second");
+    fs::create_dir(&first)?;
+    fs::create_dir(&second)?;
+    build(&db, &first)?;
+    let primary = Watcher::new(db.clone(), Settings::default(), true, 300);
+    wait_for(|| primary.status()["live_roots"] == 1, "primary watch");
+    let secondary = Watcher::new(db.clone(), Settings::default(), true, 300);
+    wait_for(|| secondary.status()["external"] == true, "observer");
+    fs::write(first.join("file"), b"a")?;
+    wait_for(
+        || secondary.status()["info"]["revision"] == 2,
+        "observer sees primary write",
+    );
+    drop(primary);
+    wait_for(|| secondary.status()["live_roots"] == 1, "client takeover");
+    let old = secondary.status()["info"]["generation"].clone();
+    let stage = d.path().join("stage.sqlite");
+    build(&stage, &second)?;
+    {
+        let _lease = storage::Lease::writer(&db)?;
+        storage::publish(&stage, &db)?;
+    }
+    wait_for(
+        || secondary.status()["info"]["generation"] != old,
+        "published generation",
+    );
+    let target = second.join("new-root.txt");
+    fs::write(&target, b"new")?;
+    let c = storage::read(&db)?;
+    wait_for(
+        || search::resolve(&c, &target.display().to_string()).is_ok(),
+        "replaced watch",
+    );
+    assert!(search::resolve(&c, &first.display().to_string()).is_err());
+    storage::check(&c, true)
+}
+
+#[cfg(windows)]
+#[test]
+fn v3_index_without_generation_uses_native_notifications() -> R<()> {
+    let d = tempfile::tempdir()?;
+    let db = d.path().join("index.sqlite");
+    let root = d.path().join("legacy");
+    fs::create_dir(&root)?;
+    build(&db, &root)?;
+    storage::write(&db)?.execute_batch("DROP TABLE si_index_generation")?;
+    let w = Watcher::new(db.clone(), Settings::default(), true, 300);
+    wait_for(|| w.status()["live_roots"] == 1, "legacy watch");
+    let target = root.join("new.txt");
+    fs::write(&target, b"legacy")?;
+    let c = storage::read(&db)?;
+    wait_for(
+        || search::resolve(&c, &target.display().to_string()).is_ok(),
+        "legacy write",
+    );
+    storage::check(&c, true)
+}
+
+#[cfg(windows)]
+#[test]
+fn paused_rebuild_keeps_current_index_live_and_replays_before_publish() -> R<()> {
+    use system_indexer::monitor::{self, Request, Task};
+    let d = tempfile::tempdir()?;
+    let db = d.path().join("index.sqlite");
+    let root = d.path().join("root");
+    fs::create_dir(&root)?;
+    for i in 0..128 {
+        fs::create_dir(root.join(format!("d{i}")))?;
+    }
+    build(&db, &root)?;
+    let settings = Settings {
+        rules: root.join("exclude").display().to_string(),
+        ..Settings::default()
+    };
+    let w = Watcher::new(db.clone(), settings.clone(), true, 300);
+    wait_for(
+        || w.status()["live_roots"] == 1 && w.status()["busy"] == false,
+        "initial watch",
+    );
+    let original = w.status()["info"]["generation"].clone();
+    let c = storage::read(&db)?;
+    let present = |p: &Path| search::resolve(&c, &p.display().to_string()).is_ok();
+    w.request(Request {
+        task: Task::Scan,
+        roots: vec![root.display().to_string()],
+        settings,
+    })?;
+    let start = Instant::now();
+    while w.status()["task"] != "scan" {
+        assert!(start.elapsed() < Duration::from_secs(3));
+        thread::yield_now()
+    }
+    w.control("pause")?;
+    wait_for(
+        || monitor::checkpoint(&db).is_file() && w.status()["paused"] == true,
+        "paused rebuild",
+    );
+    assert!(storage::Lease::writer(&db).is_err());
+    let first = root.join("new.txt");
+    fs::write(&first, b"four")?;
+    let mut res = json!({});
+    sync::after_files(&db, HashSet::from([root.clone()]), &mut res);
+    assert_eq!(res["index_updated"], true, "{res}");
+    assert!(present(&first));
+    let second = root.join("d7/external.txt");
+    fs::write(&second, b"changed")?;
+    wait_for(|| present(&second), "external update during pause");
+    assert_eq!(w.status()["info"]["generation"], original);
+    assert_eq!(w.status()["paused"], true);
+    w.control("resume")?;
+    wait_for(
+        || w.status()["info"]["generation"] != original && w.status()["busy"] == false,
+        "publish",
+    );
+    assert_eq!(w.status()["error"], "");
+    assert!(present(&first) && present(&second));
+    assert_eq!(
+        search::entry(&c, search::resolve(&c, &root.display().to_string())?)?["bytes"],
+        11
+    );
+    assert!(!monitor::checkpoint(&db).exists());
+    storage::check(&c, true)
+}
+
 #[cfg(windows)]
 #[test]
 fn external_changes_are_visible_before_the_five_minute_poll() -> R<()> {

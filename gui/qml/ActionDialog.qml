@@ -20,7 +20,7 @@ Dialog {
     width: Math.min(536,app.width-42)
     padding: 22
     closePolicy: Popup.CloseOnEscape
-    onOpened: { agree.checked=false; cancel.forceActiveFocus() }
+    onOpened: { agree.checked=false;scroll.contentY=0;cancel.forceActiveFocus() }
     background: Rectangle { color: dialog.app.raised; radius: 12; border.color: dialog.app.dividerStrong }
     header: RowLayout {
         spacing: 12
@@ -30,7 +30,7 @@ Dialog {
     }
     contentItem: ColumnLayout {
         spacing: 16
-        UiText { Layout.fillWidth:true; text:dialog.description; wrapMode:Text.Wrap; maximumLineCount:5; lineHeight:1.12 }
+        UiText { Layout.fillWidth:true;Layout.minimumWidth:0; text:dialog.description; wrapMode:Text.WrapAnywhere; maximumLineCount:5; lineHeight:1.12 }
         Rectangle {
             visible:!!dialog.detail; Layout.fillWidth:true
             implicitHeight:Math.min(116,detailText.implicitHeight+24)
@@ -41,6 +41,7 @@ Dialog {
                 contentWidth:width; contentHeight:detailText.implicitHeight
                 boundsBehavior:Flickable.StopAtBounds
                 ScrollBar.vertical:Rail{}
+                WheelHandler {target:null;acceptedDevices:PointerDevice.Mouse;onWheel:function(e){dialog.app.wheelScroll(scroll,e.angleDelta.y);e.accepted=true}}
                 UiText {
                     id: detailText; width:scroll.width-10; text:dialog.detail
                     color:dialog.app.muted; font.pixelSize:13; wrapMode:Text.WrapAnywhere

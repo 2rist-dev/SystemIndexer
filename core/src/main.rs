@@ -304,7 +304,7 @@ fn stage_mft(args: &[String]) -> R<serde_json::Value> {
     let dir = storage::data_dir()?;
     std::fs::create_dir_all(&dir)?;
     let db = dir.join("index.sqlite");
-    let _guard = storage::Lease::writer(&db)?;
+    let _guard = storage::Lease::reserve(&db)?;
     let stage = system_indexer::monitor::checkpoint(&db);
     if stage.exists() {
         return Err("Уже есть незавершённая индексация. Откройте её в приложении.".into());

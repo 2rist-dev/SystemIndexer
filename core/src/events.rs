@@ -23,6 +23,10 @@ pub(crate) struct Events {
 }
 
 impl Events {
+    pub fn matches(&self, generation: &str) -> bool {
+        !generation.is_empty() && self.generation == generation
+    }
+
     pub fn ensure(&mut self, db: &Path, generation: &str) -> R<()> {
         if self.generation == generation && !generation.is_empty() && self.roots == self.expected {
             return Ok(());

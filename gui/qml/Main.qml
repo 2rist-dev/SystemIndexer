@@ -81,14 +81,17 @@ ApplicationWindow {
         property bool foldersFirst: true
         property real nameWidth: 280
         property bool showMap: false
+        property real mapHeight: 0
         property string exclusions: ""
         property bool firstSetup: true
         property string savedRoots: ""
+        property string registryFavorites: "[]"
     }
     property alias preferences: prefs
     property alias searchBox: query
     property alias resultsView: results
     property alias cleanerView: cleaner
+    property alias registryView: registry
     property string mode: "overview"
     property var setupInfo: ({})
     property var summary: ({ rows: [] })
@@ -125,6 +128,7 @@ ApplicationWindow {
     property string pathText: ""
     property string requestedAddress: ""
     property var parentId: null
+    property var folderAnchor: null
     property var ancestors: []
     property var rows: []
     property var mapRows: []
@@ -163,7 +167,7 @@ ApplicationWindow {
     readonly property int rowHeight: prefs.compact ? 32 : 41
     readonly property int pageSize: Math.min(1000,Math.max(25,prefs.pageSize))
     readonly property var titles: ({"overview":"Обзор","search":"Результаты поиска","tree":"Проводник","changes":"Изменения","sizes":"Крупные файлы",
-        "empty":"Пустые папки","duplicate_candidates":"Дубликаты","verified_duplicates":"Дубликаты","tools":"Программы","errors":"Ошибки сканирования",
+        "empty":"Пустые папки","duplicate_candidates":"Дубликаты","verified_duplicates":"Дубликаты","tools":"Инструменты","registry":"Реестр и программы","errors":"Ошибки сканирования",
         "scan":"Индексация","diagnostics":"Диагностика","settings":"Настройки","mcp":"Подключение ИИ","cleaner":"Cleaner"})
     readonly property string currentTitle: titles[mode] || ""
     readonly property var totals: {
@@ -322,7 +326,11 @@ ApplicationWindow {
         hasDb=!!info.exists
         if(!hasDb)return
         if(replaced || newlyReady || manual && !next.cancelled && !next.error && (next.task==="scan" || next.task==="resume")){
+            // IDs and volume numbers belong to the previous generation.
+            folderAnchor=folderAnchor && pathText?{path:pathText}:null
             history=[];future=[];ancestors=[];scrollMemory=({});parentId=null;baseOffset=0;rows=[];fileClipboard={paths:[],cut:false}
+            mapRows=[];mapKey="";mapReader.cancelRead();mapBusy=false
+            backend.cancelRead();busy=false;readingMore=false;liveRead=false
             requestedAddress="";pathText="";clearSelection();restoreY=0
             if(mode==="scan")go("overview")
         }
@@ -366,7 +374,8 @@ ApplicationWindow {
         var max=maxMB.trim()?mb(maxMB):null
         if(!isFinite(min)||min<0||max!==null&&(!isFinite(max)||max<min))throw new Error("Проверьте диапазон размеров в МБ.")
         return {name:query.text.trim(),kind:kind,ext:ext.trim(),min:min,max:max,path:within.trim(),mode:matchType,
-                parent:parentId,address:requestedAddress,sort:prefs.sortKey,ascending:prefs.ascending,foldersFirst:prefs.foldersFirst}
+                parent:parentId,address:requestedAddress,anchor:mode==="tree"?folderAnchor:null,
+                sort:prefs.sortKey,ascending:prefs.ascending,foldersFirst:prefs.foldersFirst}
     }
     function clearFilters() { kind=-1;ext="";minMB="";maxMB="";within="";matchType="" }
     function findNow() {
@@ -401,11 +410,14 @@ ApplicationWindow {
     function refresh() {
         searchDelay.stop()
         if(mode==="cleaner"){cleaner.reload();return}
+        if(mode==="registry"){registry.reload();return}
         if(mode==="overview")loadSummary()
         if(mode==="settings"||mode==="mcp"||mode==="scan"||mode==="diagnostics")return
         request(false)
     }
     function go(page) {
+        if(registry.writing){tell("Дождитесь сохранения параметра реестра");return}
+        if(page==="registry")stopCountdown()
         if(page==="search"){if(mode!=="search"){go("overview")}focusSearch();return}
         if(mode==="tree")rememberScroll()
         searchDelay.stop();backend.cancelRead();mapReader.cancelRead()
@@ -479,6 +491,14 @@ ApplicationWindow {
         var incoming=v.rows||[]
         var keep=results.contentY
         var nextY=liveRead?keep:restoreY
+        if(job==="tree"){
+            var previousPath=folderAnchor?folderAnchor.path:""
+            folderAnchor=v.anchor||null
+            if(v.recovered) {
+                if(previousPath && v.address!==previousPath)tell("Расположение изменилось. Открыта доступная папка.")
+                baseOffset=0;offset=0;nextY=0;readingMore=false;clearSelection()
+            }
+        }
         if(liveRead){
             liveRead=false
             hasMore=!!v.has_more
@@ -489,6 +509,7 @@ ApplicationWindow {
             }
             var identical=JSON.stringify(rows)===JSON.stringify(incoming)
             if(!identical) {
+                if(!v.recovered)nextY=results.preservePosition(incoming,keep)
                 var selectedNow=Object.assign({},selected)
                 var byPath={}
                 incoming.forEach(function(r){byPath[r.path]=r.id})
@@ -540,27 +561,28 @@ ApplicationWindow {
         offset=saved?saved.offset:0
         restoreY=saved?saved.y:0
     }
-    function navigate(id,address,direction) {
+    function navigate(id,address,direction,anchor) {
         if(!hasDb)return
         if(mode==="tree"){
             rememberScroll()
-            if(direction!==-1)history=history.concat([parentId]).slice(-100)
-            if(direction!==1)future=direction===-1?future.concat([parentId]):[]
+            var page={id:parentId,anchor:folderAnchor}
+            if(direction!==-1)history=history.concat([page]).slice(-100)
+            if(direction!==1)future=direction===-1?future.concat([page]):[]
         }else{history=[];future=[]}
         mode="tree";searchDelay.stop();query.text="";clearFilters()
         showFilters=false;clearSelection();rows=[];mapRows=[];baseOffset=0
-        parentId=id;requestedAddress=address || ""
+        parentId=id;requestedAddress=address || "";folderAnchor=anchor||null
         if(!requestedAddress)restoreScroll()
         else{restoreY=0;offset=0}
         request(false)
     }
     function back() {
         if(mode!=="tree" || !history.length)return
-        var target=history[history.length-1];history=history.slice(0,-1);navigate(target,"",-1)
+        var target=history[history.length-1];history=history.slice(0,-1);navigate(target.id,"",-1,target.anchor)
     }
     function forward(){
         if(mode!=="tree" || !future.length)return
-        var target=future[future.length-1];future=future.slice(0,-1);navigate(target,"",1)
+        var target=future[future.length-1];future=future.slice(0,-1);navigate(target.id,"",1,target.anchor)
     }
     function up(){
         if(mode!=="tree" || parentId===null)return
@@ -587,6 +609,13 @@ ApplicationWindow {
         var set=multi?Object.assign({},selected):({})
         if(multi && set[row.path])delete set[row.path]
         else if(row.path)set[row.path]=true
+        selected=set
+    }
+    function pickRange(first,last,append) {
+        var set=append?Object.assign({},selected):({})
+        for(var i=Math.max(0,Math.min(first,last));i<=Math.min(rows.length-1,Math.max(first,last));i++){
+            if(rows[i].path)set[rows[i].path]=true
+        }
         selected=set
     }
     function showMenu(row) {
@@ -665,6 +694,7 @@ ApplicationWindow {
     function cancelQuery(){backend.cancelRead();busy=false;readingMore=false;tell("Запрос остановлен")}
     function onEscapeKey(){
         if(mode==="cleaner"){cleaner.dismissView();return}
+        if(mode==="registry"){registry.dismissView();return}
         if(rowMenu.visible)rowMenu.close()
         else if(selectionCount)clearSelection()
         else if(query.text || filtered){query.text="";clearFilters();findNow()}
@@ -675,11 +705,12 @@ ApplicationWindow {
     function openScan(){go("scan")}
     Component.onCompleted: setup()
     onClosing: function(close) {
+        if(registry.writing){close.accepted=false;tell("Дождитесь сохранения параметра реестра");return}
         if(cleaner.writing || fileBusy){ close.accepted=false; tell("Дождитесь завершения файловой операции");return }
         prefs.sync()
     }
     TextEdit { id: clipboard; visible: false; textFormat: TextEdit.PlainText }
-    Timer { id: noticeTimer; interval: 3400; onTriggered: win.notice="" }
+    Timer { id: noticeTimer; interval: 3000; onTriggered: win.notice="" }
     Timer { id: searchDelay; interval: 170; onTriggered: win.findNow() }
     Timer {
         running: win.firstRunSeconds>0
@@ -714,14 +745,14 @@ ApplicationWindow {
             }
         }
     }
-    Shortcut { sequence: "Ctrl+K"; onActivated: win.focusSearch() }
-    Shortcut { sequence: "Ctrl+F"; onActivated: win.focusSearch() }
-    Shortcut { sequence: "Ctrl+L"; onActivated: { if(win.mode!=="tree")win.go("tree"); results.focusAddress() } }
-    Shortcut { sequence: "Alt+Left"; onActivated: win.back() }
-    Shortcut { sequence: "Alt+Right"; onActivated: win.forward() }
-    Shortcut { sequence: "Alt+Up"; onActivated: win.up() }
-    Shortcut { sequence: "F5"; onActivated: win.refresh() }
-    Shortcut { sequence: "Escape"; enabled: !confirm.visible && !rowMenu.visible && !fileConfirm.visible && !fileDialog.visible && !cleaner.dialogOpen;onActivated: win.onEscapeKey() }
+    Shortcut { sequence: "Ctrl+K"; enabled:!registry.dialogOpen; onActivated: win.focusSearch() }
+    Shortcut { sequence: "Ctrl+F"; enabled:!registry.dialogOpen; onActivated: win.mode==="registry"?registry.focusSearch():win.focusSearch() }
+    Shortcut { sequence: "Ctrl+L"; enabled:!registry.dialogOpen; onActivated: { if(win.mode==="registry"){registry.focusAddress();return} if(win.mode!=="tree")win.go("tree"); results.focusAddress() } }
+    Shortcut { sequence: "Alt+Left"; enabled:!registry.dialogOpen;onActivated: win.mode==="registry" && registry.tab===0?registry.back():win.back() }
+    Shortcut { sequence: "Alt+Right"; enabled:!registry.dialogOpen;onActivated: win.mode==="registry" && registry.tab===0?registry.forward():win.forward() }
+    Shortcut { sequence: "Alt+Up"; enabled:!registry.dialogOpen;onActivated: win.mode==="registry" && registry.tab===0?registry.up():win.up() }
+    Shortcut { sequence: "F5"; enabled:!registry.dialogOpen; onActivated: win.refresh() }
+    Shortcut { sequence: "Escape"; enabled: !confirm.visible && !rowMenu.visible && !fileConfirm.visible && !fileDialog.visible && !cleaner.dialogOpen && !registry.dialogOpen;onActivated: win.onEscapeKey() }
     FileDialog {
         id: exportDialog
         fileMode: FileDialog.SaveFile
@@ -835,7 +866,7 @@ ApplicationWindow {
             spacing:0
             Layout.fillWidth:true;Layout.fillHeight:true;Layout.minimumWidth:0
             RowLayout {
-                visible:win.mode!=="cleaner"
+                visible:win.mode!=="cleaner"&&win.mode!=="registry"
                 Layout.fillWidth:true
                 Layout.leftMargin:win.margin;Layout.rightMargin:win.margin
                 Layout.topMargin:win.narrow?16:22
@@ -916,6 +947,7 @@ ApplicationWindow {
                 clip:true
                 OverviewPane { app:win;anchors.fill:parent;visible:win.mode==="overview" && win.hasDb }
                 ResultsPane { id:results;app:win;anchors.fill:parent;visible:win.listing && win.hasDb }
+                RegistryPane { id:registry;app:win;anchors.fill:parent;visible:win.mode==="registry" }
                 CleanerPane { id:cleaner;app:win;anchors.fill:parent;visible:win.mode==="cleaner" && win.hasDb }
                 ScanPane { app:win;anchors.fill:parent;visible:win.mode==="scan" }
                 SettingsPane { app:win;anchors.fill:parent;visible:["settings","diagnostics","mcp"].indexOf(win.mode)>=0 }
@@ -963,11 +995,11 @@ ApplicationWindow {
     }
     Rectangle {
         z:100
-        visible:!!win.notice
+        visible:!!win.notice && !registry.dialogOpen && !cleaner.dialogOpen && !fileDialog.visible && !fileConfirm.visible
         anchors.horizontalCenter:parent.horizontalCenter
-        anchors.bottom:parent.bottom;anchors.bottomMargin:48
+        anchors.bottom:parent.bottom;anchors.bottomMargin:win.height<610?2:48
         width:Math.min(win.width-100,toast.implicitWidth+36)
-        height:toast.implicitHeight+22
+        height:toast.implicitHeight+(win.height<610?12:22)
         radius:9;color:win.raised;border.color:win.dividerStrong
         UiText {id:toast;text:win.notice;wrapMode:Text.Wrap;width:parent.width-36;anchors.centerIn:parent}
     }

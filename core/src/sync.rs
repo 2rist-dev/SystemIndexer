@@ -21,7 +21,7 @@ pub struct Memory {
     // Unrelated USN changes must not cause the index itself to be written every tick.
     // A crash may replay such events, but never loses a committed file change.
     pub(crate) seen: HashMap<i64, Cursor>,
-    revision: Option<(i64, i64)>,
+    revision: Option<String>,
 }
 #[derive(Default, Clone, Copy)]
 struct Metrics {
@@ -497,6 +497,15 @@ fn apply_jobs(
 /// distinguishable from an I/O error so a caller can retain and retry its work.
 /// Never advance a USN cursor here: other changes may still need replaying.
 pub fn refresh_folders(db: &Path, folders: &[PathBuf], control: &Control) -> R<Option<Stats>> {
+    refresh_scoped(db, folders, control, None)
+}
+
+pub(crate) fn refresh_scoped(
+    db: &Path,
+    folders: &[PathBuf],
+    control: &Control,
+    target: Option<&Path>,
+) -> R<Option<Stats>> {
     let start = Instant::now();
     if folders.is_empty() {
         return Ok(Some(Stats::default()));
@@ -515,7 +524,7 @@ pub fn refresh_folders(db: &Path, folders: &[PathBuf], control: &Control) -> R<O
     };
     let tx = c.transaction()?;
     let rules: String = tx.query_row("SELECT rules FROM scan_config", [], |r| r.get(0))?;
-    let exclusions = Exclusions::new(db, &rules, None)?;
+    let exclusions = Exclusions::new(db, &rules, target)?;
     let mut jobs = vec![];
     let mut unique = HashSet::new();
     let roots = tx
@@ -665,7 +674,9 @@ pub(crate) fn retry_pending(db: &Path, control: &Control) -> R<bool> {
     }
     let mut pending = vec![];
     let mut folders = HashSet::new();
+    let mut error = None;
     for file in fs::read_dir(&dir)? {
+        control.checkpoint()?;
         let file = file?;
         if !file.file_name().to_string_lossy().starts_with("folders-")
             || file.path().extension().is_none_or(|x| x != "json")
@@ -676,9 +687,24 @@ pub(crate) fn retry_pending(db: &Path, control: &Control) -> R<bool> {
         let file = file.path();
         let bytes = match fs::read(&file) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            other => other?,
+            Err(e) => {
+                error = Some(format!("Не удалось прочитать очередь сверки. {e}"));
+                continue;
+            }
+            Ok(bytes) => bytes,
         };
-        let batch: Vec<PathBuf> = serde_json::from_slice(&bytes)?;
+        let Ok(batch) = serde_json::from_slice::<Vec<PathBuf>>(&bytes) else {
+            // Never let one damaged request block newer commits. Preserve
+            // the original bytes for diagnosis, without replacing any file.
+            let invalid = file.with_extension(format!("invalid-{}", std::process::id()));
+            if !invalid.exists() {
+                let _ = fs::rename(&file, &invalid);
+            }
+            error = Some(
+                "Повреждена запись очереди изменений. Выполните полную сверку индекса.".to_owned(),
+            );
+            continue;
+        };
         folders.extend(batch);
         pending.push(file);
         if pending.len() >= 128 || folders.len() >= 4096 {
@@ -686,7 +712,10 @@ pub(crate) fn retry_pending(db: &Path, control: &Control) -> R<bool> {
         }
     }
     if pending.is_empty() {
-        return Ok(false);
+        return match error {
+            Some(e) => Err(e.into()),
+            None => Ok(false),
+        };
     }
     let folders: Vec<_> = folders.into_iter().collect();
     let Some(stats) = refresh_folders(db, &folders, control)? else {
@@ -701,6 +730,9 @@ pub(crate) fn retry_pending(db: &Path, control: &Control) -> R<bool> {
                 return Err(e.into());
             }
         }
+    }
+    if let Some(e) = error {
+        return Err(e.into());
     }
     Ok(true)
 }
@@ -749,12 +781,8 @@ pub(crate) fn reconcile(
     }
     let exclusions = Exclusions::new(db, &rules, settings.target.as_deref())?;
     let tx = c.transaction()?;
-    let meta = tx.query_row(
-        "SELECT revision,prepared_at FROM index_meta WHERE singleton=1",
-        [],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )?;
-    if memory.revision != Some(meta) {
+    let meta = crate::search::generation(&tx)?;
+    if memory.revision.as_ref() != Some(&meta) {
         memory.seen.clear()
     }
     let roots=tx.prepare("SELECT v.id,v.root,e.id,e.file_id FROM volumes v LEFT JOIN entries e ON e.volume=v.id AND e.parent IS NULL AND e.kind=1 ORDER BY v.id")?
@@ -843,8 +871,13 @@ pub(crate) fn reconcile(
         )?;
     }
     control.checkpoint()?;
+    let committed = if changed {
+        crate::search::generation(&tx)?
+    } else {
+        meta
+    };
     tx.commit()?;
-    memory.revision = Some((meta.0 + i64::from(changed), meta.1));
+    memory.revision = Some(committed);
     for (vol, cur) in positions {
         if let Some(cur) = cur {
             memory.seen.insert(vol, cur);

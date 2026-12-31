@@ -1,14 +1,14 @@
 //! Common engine for the desktop application, local MCP server and CLI.
-pub mod cleaner;
 mod catalog;
-mod journal;
+pub mod cleaner;
+mod events;
 mod jobs;
+mod journal;
 mod listing;
+pub mod mcp;
 #[cfg(windows)]
 mod mft;
-pub mod mcp;
 pub mod monitor;
-mod events;
 pub mod ntfs;
 mod paths;
 pub mod scan;

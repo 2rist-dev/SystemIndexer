@@ -51,12 +51,73 @@ impl Request {
     }
 }
 
+fn latest_change(db: &Path) -> R<Option<i64>> {
+    if !db.is_file() {
+        return Ok(None);
+    }
+    let c = storage::read(db)?;
+    if !storage::exists(&c, "change_log")? {
+        return Ok(Some(0));
+    }
+    Ok(Some(c.query_row(
+        "SELECT coalesce(max(seq),0) FROM change_log",
+        [],
+        |r| r.get(0),
+    )?))
+}
+
+/// Before switching snapshots, replay successful updates made against the live
+/// database. Truncation of the change log or a resumed scan requires catch-up
+/// from the stage's original USN checkpoint (or directory reconciliation).
+fn replay(
+    db: &Path,
+    stage: &Path,
+    start: Option<i64>,
+    settings: &Settings,
+    ctl: &Control,
+) -> R<()> {
+    if let Some(seq) = start {
+        if latest_change(db)? == Some(seq) {
+            return Ok(());
+        }
+        let c = storage::read(db)?;
+        let mut q =
+            c.prepare("SELECT seq,path,previous_path FROM change_log WHERE seq>? ORDER BY seq")?;
+        let mut rows = q.query([seq])?;
+        let mut paths = std::collections::HashSet::new();
+        let mut previous = seq;
+        while let Some(row) = rows.next()? {
+            ctl.checkpoint()?;
+            let id = row.get::<_, i64>(0)?;
+            if id != previous + 1 {
+                sync::refresh(stage, settings, false, ctl)?;
+                return Ok(());
+            }
+            previous = id;
+            for col in [1, 2] {
+                if let Some(path) = row.get::<_, Option<String>>(col)? {
+                    if let Some(parent) = Path::new(&path).parent() {
+                        paths.insert(parent.to_owned());
+                    }
+                }
+            }
+        }
+        let folders: Vec<_> = paths.into_iter().collect();
+        sync::refresh_scoped(stage, &folders, ctl, Some(db))?
+            .ok_or("Контрольная точка занята. Продолжите индексацию позже.")?;
+    } else {
+        sync::refresh(stage, settings, false, ctl)?;
+    }
+    Ok(())
+}
+
 fn rescan(db: &Path, req: &Request, control: &Control) -> R<Stats> {
-    let _lock = storage::Lease::writer(db)?;
+    let _reservation = storage::Lease::reserve(db)?;
     let stage = checkpoint(db);
     let mut s = req.settings.clone();
     s.target = Some(db.to_owned());
     let resume = req.task == Task::Resume;
+    let baseline = if resume { None } else { latest_change(db)? };
     if stage.exists() && !resume {
         return Err("Осталась контрольная точка. Продолжите её или сохраните отдельно перед новой индексацией.".into());
     }
@@ -81,6 +142,23 @@ fn rescan(db: &Path, req: &Request, control: &Control) -> R<Stats> {
         result?
     };
     control.checkpoint()?;
+    // Freeze only the final handoff. A new file operation during publication
+    // persists its affected folders and is replayed against the new generation.
+    let until = Instant::now() + Duration::from_secs(15);
+    let _writer = loop {
+        control.checkpoint()?;
+        if let Some(lease) = storage::Lease::try_writer(db)? {
+            break lease;
+        }
+        if Instant::now() >= until {
+            return Err("Сверка файлов ещё выполняется. Продолжите индексацию позже.".into());
+        }
+        thread::sleep(Duration::from_millis(30));
+    };
+    if resume || baseline.is_some() {
+        replay(db, &stage, baseline, &s, control)?;
+    }
+    control.checkpoint()?;
     stats.phase = "publish".into();
     let start = Instant::now() - Duration::from_millis(stats.elapsed_ms);
     control.report(&mut stats, start);
@@ -93,6 +171,65 @@ fn rescan(db: &Path, req: &Request, control: &Control) -> R<Stats> {
     stats.phase = "complete".into();
     control.report(&mut stats, start);
     Ok(stats)
+}
+
+/// Keep the existing subscription alive while a new snapshot is being built.
+/// The scanner owns only its staging file. The notification buffers must stay
+/// on the monitoring thread, including during cancellation and pause.
+fn rebuild_online(
+    db: &Path,
+    req: &Request,
+    control: &Control,
+    state: &Mutex<State>,
+    events: &mut Events,
+    changes: &mut Changes,
+    exit: &Arc<AtomicBool>,
+) -> R<Stats> {
+    thread::scope(|scope| {
+        let worker = scope.spawn(|| rescan(db, req, control).map_err(|e| e.to_string()));
+        let mut inspect_at = Instant::now();
+        let mut retry_at = inspect_at;
+        while !worker.is_finished() {
+            thread::sleep(Duration::from_millis(75));
+            if worker.is_finished() || exit.load(Ordering::Acquire) {
+                continue;
+            }
+            let now = Instant::now();
+            let active = state.lock().unwrap_or_else(|e| e.into_inner()).enabled;
+            if active && events.roots > 0 {
+                events.collect(changes);
+                if !changes.overflow && !changes.folders.is_empty() {
+                    let dirs = changes.folders.iter().cloned().collect::<Vec<_>>();
+                    match sync::refresh_folders(db, &dirs, &Control::with_cancel(exit.clone())) {
+                        Ok(Some(stats)) if stats.errors == 0 => {
+                            changes.folders.clear();
+                            inspect_at = now;
+                        }
+                        Ok(None) => (),
+                        _ => changes.overflow = true,
+                    }
+                }
+            }
+            if now >= retry_at && db.exists() {
+                if matches!(
+                    sync::retry_pending(db, &Control::with_cancel(exit.clone())),
+                    Ok(true)
+                ) {
+                    inspect_at = now;
+                }
+                retry_at = now + Duration::from_millis(350);
+            }
+            if now >= inspect_at {
+                let info = inspect(db);
+                state.lock().unwrap_or_else(|e| e.into_inner()).info = info;
+                inspect_at = now + Duration::from_millis(350);
+            }
+        }
+        worker
+            .join()
+            .map_err(|_| "Поток индексации завершился с ошибкой")?
+            .map_err(Into::into)
+    })
 }
 
 fn inspect(db: &Path) -> Value {
@@ -108,11 +245,12 @@ fn inspect(db: &Path) -> Value {
         {
             result["revision"] = json!(revision);
             result["revision_time"] = json!(time);
-            if let Ok(id) = c.query_row("SELECT id FROM si_index_generation", [], |r| {
-                r.get::<_, String>(0)
-            }) {
-                result["generation"] = json!(id);
-            }
+            let id = c
+                .query_row("SELECT id FROM si_index_generation", [], |r| {
+                    r.get::<_, String>(0)
+                })
+                .unwrap_or_else(|_| format!("legacy-{time}"));
+            result["generation"] = json!(id);
         }
     }
     result
@@ -323,6 +461,8 @@ fn run(
                     s.external = false;
                 } else {
                     next = Instant::now();
+                    poll = next;
+                    validate_events = next;
                 }
                 continue;
             }
@@ -391,6 +531,18 @@ fn run(
                     commit_check = time + Duration::from_secs(1);
                     observer = time + Duration::from_millis(350);
                     let info = inspect(&db);
+                    if enabled
+                        && lease.is_some()
+                        && info["generation"].is_string()
+                        && !events.matches(info["generation"].as_str().unwrap_or_default())
+                    {
+                        // A different process published a new set of roots.
+                        // Attach immediately, even with a long USN interval.
+                        next = time;
+                        poll = time;
+                        validate_events = time;
+                        changes = Changes::default();
+                    }
                     let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
                     s.info = info;
                     s.pending_files = pending;
@@ -408,7 +560,7 @@ fn run(
                 }
                 if external && time < next {
                     // Take over promptly if the original monitoring client exits.
-                    next = next.min(time + Duration::from_secs(2));
+                    next = next.min(time + Duration::from_millis(750));
                 }
                 if time < next || !enabled {
                     continue;
@@ -480,7 +632,15 @@ fn run(
             s.cancelled = false;
         }
         let result = match req.task {
-            Task::Scan | Task::Resume => rescan(&db, &req, &control),
+            Task::Scan | Task::Resume => rebuild_online(
+                &db,
+                &req,
+                &control,
+                &state,
+                &mut events,
+                &mut changes,
+                &exit,
+            ),
             Task::Full | Task::Refresh => {
                 let persist = !auto || flush <= Instant::now();
                 let fallback = !auto || poll <= Instant::now();
@@ -517,6 +677,7 @@ fn run(
                 if req.task == Task::Scan || req.task == Task::Resume {
                     memory = sync::Memory::default();
                     events = Events::default();
+                    s.live_roots = 0;
                     changes = Changes::default();
                     validate_events = Instant::now();
                     poll = Instant::now();

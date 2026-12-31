@@ -29,6 +29,33 @@ Item {
     property bool editing:false
     property bool changing:false
     property real pendingY:0
+    property string selectionStart:""
+    readonly property int maxMapHeight:Math.max(85,body.height-(pane.app.showFilters?286:262))
+    readonly property real mapHeight:Math.min(maxMapHeight,Math.max(85,app.preferences.mapHeight||Math.min(280,body.height*.37)))
+    function preservePosition(incoming,keep){
+        if(!app.rows.length || !incoming.length)return keep
+        var top=Math.max(0,Math.min(app.rows.length-1,Math.floor(keep/entryHeight)))
+        var row=app.rows[top]
+        var current=activeRow()
+        if(current){
+            var to=incoming.findIndex(function(r){return r.id===current.id && r.path===current.path})
+            Qt.callLater(function(){if(pane.visible && pane.app.rows===incoming)list.currentIndex=to})
+        }
+        if(top===0 && app.baseOffset===0)return keep
+        var at=incoming.findIndex(function(r){return r.id===row.id && r.path===row.path})
+        return at>=0?Math.max(0,keep+(at-top)*entryHeight):keep
+    }
+    function selectRange(to,append) {
+        var start=selectionStart?app.rows.findIndex(function(r){return r.path===selectionStart}):-1
+        if(start<0){
+            start=list.currentIndex<0?to:list.currentIndex
+            selectionStart=app.rows[start].path||""
+        }
+        app.pickRange(start,to,append)
+        list.currentIndex=to
+        list.positionViewAtIndex(to,ListView.Contain)
+    }
+    function fileWheel(delta){app.wheelScroll(list,delta)}
     function position(y) {
         changing=true
         pendingY=y
@@ -69,8 +96,11 @@ Item {
             event.accepted=true
         }else if(event.matches(StandardKey.SelectAll)){
             app.selectAllVisible();event.accepted=true
+        }else if(r && (event.modifiers&Qt.ShiftModifier) && (event.key===Qt.Key_Down||event.key===Qt.Key_Up)){
+            var to=Math.max(0,Math.min(app.rows.length-1,list.currentIndex+(event.key===Qt.Key_Down?1:-1)))
+            selectRange(to,!!(event.modifiers&Qt.ControlModifier));event.accepted=true
         }else if(r&&event.key===Qt.Key_Space){
-            app.pick(r,true);event.accepted=true
+            selectionStart=r.path||"";app.pick(r,true);event.accepted=true
         }else if(r&&(event.key===Qt.Key_Return||event.key===Qt.Key_Enter)){
             app.activate(r);event.accepted=true
         }else if(r&&(event.key===Qt.Key_Menu||event.key===Qt.Key_F10&&(event.modifiers&Qt.ShiftModifier))){
@@ -89,6 +119,7 @@ Item {
     }
     component HeaderButton: AbstractButton {
         id:header
+        padding:0
         required property string keyName
         property bool alignRight:false
         property bool sorted:enabled&&pane.app.preferences.sortKey===keyName
@@ -140,13 +171,13 @@ Item {
                 visible:pane.tree
                 enabled:!pane.scope
                 selected:pane.app.preferences.showMap
-                text:pane.small?"Карта":"Карта размеров"
+                text:pane.small?"Карта":"Карта ресурсов"
                 glyph:"map"
                 onClicked:{pane.app.preferences.showMap=!pane.app.preferences.showMap;pane.app.requestMap()}
             }
             FlatButton {
                 objectName:"stop-query"
-                visible:pane.app.busy&&!pane.app.readingMore
+                visible:pane.app.busy&&!pane.app.readingMore&&!pane.app.liveRead
                 text:body.width<890?"":"Остановить";hint:"Остановить запрос";glyph:"close";subtle:true
                 onClicked:pane.app.cancelQuery()
             }
@@ -241,11 +272,38 @@ Item {
             UiText {visible:pane.app.fileBusy;text:"Выполняется…";color:pane.app.muted;font.pixelSize:12}
         }
         TreeMap {
+            id:resourceMap
             app:pane.app
             visible:pane.app.mapVisible
             Layout.fillWidth:true
-            Layout.preferredHeight:Math.max(100,Math.min(245,body.height*0.33))
+            Layout.fillHeight:false
+            Layout.preferredHeight:pane.mapHeight
+            Layout.maximumHeight:pane.mapHeight
             Layout.minimumHeight:75
+        }
+        Item {
+            Layout.fillWidth:true;Layout.preferredHeight:12;Layout.topMargin:-7;Layout.bottomMargin:-7
+            visible:pane.app.mapVisible
+            objectName:"map-resize"
+            activeFocusOnTab:true
+            Accessible.name:"Высота карты. Стрелки вверх и вниз, Home для сброса"
+            Accessible.role:Accessible.Slider
+            function adjust(y){pane.app.preferences.mapHeight=Math.max(85,Math.min(y,pane.maxMapHeight))}
+            Keys.onUpPressed:adjust(resourceMap.height-24)
+            Keys.onDownPressed:adjust(resourceMap.height+24)
+            Keys.onPressed:function(e){if(e.key===Qt.Key_Home){pane.app.preferences.mapHeight=0;e.accepted=true}}
+            Rectangle {anchors.centerIn:parent;width:62;height:3;radius:1.5;color:splitter.containsMouse||parent.activeFocus?pane.app.accent:pane.app.dividerStrong}
+            MouseArea {
+                id:splitter;anchors.fill:parent;cursorShape:Qt.SplitVCursor;hoverEnabled:true
+                property real original:0
+                property real startY:0
+                onPressed:function(mouse){original=resourceMap.height;startY=mapToItem(pane,0,mouse.y).y}
+                onPositionChanged:function(mouse){if(pressed)parent.adjust(original+mapToItem(pane,0,mouse.y).y-startY)}
+                onDoubleClicked:pane.app.preferences.mapHeight=0
+                ToolTip.visible:containsMouse&&!pressed
+                ToolTip.delay:650
+                ToolTip.text:"Потяните для изменения высоты. Двойной щелчок вернёт исходный размер."
+            }
         }
         RowLayout {
             Layout.fillWidth:true
@@ -414,8 +472,12 @@ Item {
                         anchors.fill:parent
                         acceptedButtons:Qt.LeftButton|Qt.RightButton
                         onClicked:function(mouse){
-                            list.currentIndex=row.index
                             list.forceActiveFocus(Qt.MouseFocusReason)
+                            if(mouse.button===Qt.LeftButton && mouse.modifiers&Qt.ShiftModifier){
+                                pane.selectRange(row.index,!!(mouse.modifiers&Qt.ControlModifier));return
+                            }
+                            list.currentIndex=row.index
+                            pane.selectionStart=row.r.path||""
                             if(mouse.button===Qt.RightButton)pane.app.showMenu(row.r)
                             else pane.app.pick(row.r,!!(mouse.modifiers&Qt.ControlModifier))
                         }

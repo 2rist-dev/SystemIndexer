@@ -1,4 +1,4 @@
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use std::{
     path::Path,
@@ -22,6 +22,12 @@ pub fn run(
     limit: usize,
     cancel: Cancel,
 ) -> R<Value> {
+    if mode == "registry" {
+        #[cfg(windows)]
+        return crate::registry::run(&serde_json::from_str(term)?, &cancel);
+        #[cfg(not(windows))]
+        return Err("Реестр доступен в Windows".into());
+    }
     if mode.starts_with("cleaner_") || mode.starts_with("maintenance_") {
         let mut args: Value = serde_json::from_str(term)?;
         let ctl = system_indexer::scan::Control::with_cancel(cancel);
@@ -47,7 +53,7 @@ pub fn run(
     }
     if mode == "file_operation" {
         let args: Value = serde_json::from_str(term)?;
-        return crate::file_ops::run(path,&args);
+        return crate::file_ops::run(path, &args);
     }
     if mode == "optimize" {
         let _guard = storage::Lease::writer(path)?;
@@ -106,12 +112,46 @@ fn page(mut rows: Vec<Value>, limit: usize) -> Value {
     json!({"rows":rows,"has_more":more})
 }
 
+/// Row IDs may be reused after a deletion. Stay with the same NTFS folder
+/// across renames and moves. On replacement follow the path, then its parents.
+fn follow_folder(c: &Connection, anchor: &Value) -> R<Option<i64>> {
+    if let (Some(volume), Some(file_id)) = (anchor["volume"].as_i64(), anchor["file_id"].as_str()) {
+        let mut q = c.prepare_cached(
+            "SELECT id FROM entries WHERE volume=? AND file_id=? AND kind=1 LIMIT 2",
+        )?;
+        let ids = q
+            .query_map(params![volume, file_id], |r| r.get::<_, i64>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        if let [id] = ids.as_slice() {
+            return Ok(Some(*id));
+        }
+    }
+    let path = Path::new(anchor["path"].as_str().unwrap_or_default());
+    for parent in path.ancestors().filter(|p| !p.as_os_str().is_empty()) {
+        if let Ok(id) = search::resolve(c, &parent.to_string_lossy()) {
+            if c.query_row("SELECT kind=1 FROM entries WHERE id=?", [id], |r| {
+                r.get::<_, bool>(0)
+            })? {
+                return Ok(Some(id));
+            }
+        }
+    }
+    Ok(None)
+}
+
 fn tree(c: &Connection, args: &Value, offset: usize, limit: usize, map: bool) -> R<Value> {
+    let anchor = &args["anchor"];
+    let follow =
+        anchor["path"].is_string() && args["address"].as_str().unwrap_or_default().is_empty();
     let parent = if let Some(address) = args["address"].as_str().filter(|v| !v.is_empty()) {
         Some(search::resolve(c, address)?)
+    } else if follow {
+        follow_folder(c, anchor)?
     } else {
         args["parent"].as_i64()
     };
+    let recovered = follow && parent != args["parent"].as_i64();
+    let offset = if recovered { 0 } else { offset };
     let mut ancestors = vec![];
     let mut next = parent;
     let mut seen = std::collections::HashSet::new();
@@ -122,7 +162,8 @@ fn tree(c: &Connection, args: &Value, offset: usize, limit: usize, map: bool) ->
         }
         let (name, up): (String, Option<i64>) = lookup
             .query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))
-            .map_err(|_| "Папка не найдена в индексе")?;
+            .optional()?
+            .ok_or("Папка не найдена в индексе")?;
         ancestors.push(json!({"id":id,"name":name}));
         next = up;
     }
@@ -194,6 +235,14 @@ fn tree(c: &Connection, args: &Value, offset: usize, limit: usize, map: bool) ->
         page(rows, n)
     };
     result["ancestors"] = json!(ancestors);
+    result["recovered"] = json!(recovered);
+    if let Some(id) = parent {
+        let (volume, fid) =
+            c.query_row("SELECT volume,file_id FROM entries WHERE id=?", [id], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?))
+            })?;
+        result["anchor"] = json!({"id":id,"volume":volume,"file_id":fid,"path":address});
+    }
     result["address"] = json!(address);
     result["parent"] = json!(parent);
     Ok(result)
@@ -257,8 +306,8 @@ mod tests {
     #[test]
     fn tree_filters_totals_sort_ancestors_and_map() -> R<()> {
         let c = Connection::open_in_memory()?;
-        c.execute_batch("CREATE TABLE entries(id INTEGER PRIMARY KEY,parent INTEGER,name TEXT,kind INTEGER,bytes INTEGER,mtime INTEGER,volume INTEGER);
-        INSERT INTO entries VALUES(1,NULL,'C:\\My folder',1,0,0,1),(2,1,'a.ТЕС',0,10,2,1),(3,1,'b.bin',0,20,3,1),(4,1,'dir',1,0,1,1),(5,4,'nested',0,100,4,1);")?;
+        c.execute_batch("CREATE TABLE entries(id INTEGER PRIMARY KEY,parent INTEGER,name TEXT,kind INTEGER,bytes INTEGER,mtime INTEGER,volume INTEGER,file_id TEXT);
+        INSERT INTO entries VALUES(1,NULL,'C:\\My folder',1,0,0,1,'root'),(2,1,'a.ТЕС',0,10,2,1,'a'),(3,1,'b.bin',0,20,3,1,'b'),(4,1,'dir',1,0,1,1,'folder'),(5,4,'nested',0,100,4,1,'nested');")?;
         for cached in [false, true] {
             if cached {
                 c.execute_batch("CREATE TABLE directory_totals(id INTEGER PRIMARY KEY,total INTEGER);INSERT INTO directory_totals VALUES(1,130),(4,100);")?;
@@ -297,9 +346,27 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .is_empty());
-            c.execute("INSERT INTO entries VALUES(6,1,'foo',1,0,0,1)", [])?;
+            c.execute("INSERT INTO entries VALUES(6,1,'foo',1,0,0,1,'foo')", [])?;
             assert_eq!(report(&c, "empty", 0, 1)?["rows"][0]["id"], 6);
             c.execute("DELETE FROM entries WHERE id=6", [])?;
+            let args = json!({"parent":4,"anchor":v["anchor"]});
+            c.execute("UPDATE entries SET name='renamed' WHERE id=4", [])?;
+            assert_eq!(
+                tree(&c, &args, 0, 1, false)?["address"],
+                r"C:\My folder\renamed"
+            );
+            c.execute("UPDATE entries SET file_id='different' WHERE id=4", [])?;
+            #[cfg(windows)]
+            {
+                let parent = tree(&c, &args, 300, 10, false)?;
+                assert_eq!(parent["recovered"], true);
+                assert_eq!(parent["parent"], 1);
+                assert_eq!(parent["rows"].as_array().unwrap().len(), 3);
+            }
+            c.execute(
+                "UPDATE entries SET file_id='folder',name='dir' WHERE id=4",
+                [],
+            )?;
         }
         Ok(())
     }

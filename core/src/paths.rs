@@ -63,6 +63,9 @@ impl Exclusions {
         if let Some(root) = crate::cleaner::vault_root() {
             this.add(&root)?;
         }
+        if let Some(local) = env::var_os("LOCALAPPDATA").filter(|s| Path::new(s).is_absolute()) {
+            this.add(&PathBuf::from(local).join("SystemIndexer/Registry"))?;
+        }
         for file in [Some(db), other].into_iter().flatten() {
             let file = absolute(file)?;
             if let Some(parent) = file.parent() {
@@ -91,6 +94,7 @@ impl Exclusions {
                     "-shm",
                     "-journal",
                     ".writer.lock",
+                    ".rebuild.lock",
                     ".watch.lock",
                     ".backups",
                     ".volumes",

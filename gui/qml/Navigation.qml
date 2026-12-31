@@ -9,7 +9,7 @@ Rectangle {
     color: app.side
     property bool slim: app.narrow
     property bool shortWindow: height < 665
-    property int itemHeight: shortWindow ? 34 : 40
+    property int itemHeight: shortWindow ? Math.min(34,Math.floor((height-98)/13)) : (height < 745 ? 35 : 40)
     clip:true
     component NavItem: AbstractButton {
         id: b
@@ -19,13 +19,14 @@ Rectangle {
             page==="duplicate_candidates" && nav.app.mode==="verified_duplicates" ||
             page==="diagnostics" && nav.app.mode==="errors"
         objectName:"nav-"+page
-        text:nav.app.titles[page]
+        text:page==="registry" ? "Реестр и ПО" : nav.app.titles[page]
         width:parent.width
         height:nav.itemHeight
         Accessible.name:text
         hoverEnabled:true
         focusPolicy:Qt.StrongFocus
-        ToolTip.visible:hovered && nav.slim
+        onActiveFocusChanged:if(activeFocus && parent===sections)navScroll.reveal(b)
+        ToolTip.visible:hovered && nav.slim && !chosen
         ToolTip.text:text
         ToolTip.delay:300
         onClicked:nav.app.go(page)
@@ -110,6 +111,16 @@ Rectangle {
         }
         Flickable {
             id:navScroll
+            function reveal(item){
+                if(item.y<contentY)contentY=item.y
+                else if(item.y+item.height>contentY+height)contentY=item.y+item.height-height
+            }
+            onHeightChanged:Qt.callLater(function(){
+                for(var i=0;i<sections.children.length;i++){
+                    var item=sections.children[i]
+                    if(item.activeFocus || item.chosen){navScroll.reveal(item);break}
+                }
+            })
             Layout.fillWidth:true
             Layout.fillHeight:true
             clip:true
@@ -133,7 +144,10 @@ Rectangle {
                 NavItem {page:"duplicate_candidates";glyph:"copy"}
                 NavItem {page:"empty";glyph:"empty"}
                 NavItem {page:"tools";glyph:"apps"}
+                Item {width:1;height:nav.shortWindow?4:8}
+                SectionLabel {text:"Обслуживание"}
                 NavItem {page:"cleaner";glyph:"clean"}
+                NavItem {page:"registry";glyph:"registry"}
             }
         }
         Rectangle { Layout.fillWidth:true;Layout.bottomMargin:nav.shortWindow?4:11;Layout.topMargin:5;implicitHeight:1;color:nav.app.divider }

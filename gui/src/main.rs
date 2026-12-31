@@ -5,6 +5,8 @@ mod export;
 mod file_ops;
 mod logger;
 mod queries;
+#[cfg(windows)]
+mod registry;
 
 use cxx_qt_lib::{QGuiApplication, QQmlApplicationEngine, QUrl};
 extern "C" {

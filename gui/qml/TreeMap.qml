@@ -48,7 +48,14 @@ ColumnLayout {
         flickDeceleration:1800
         boundsBehavior:Flickable.StopAtBounds
         ScrollBar.vertical:Rail{}
-        WheelHandler { target:null; acceptedDevices:PointerDevice.Mouse; onWheel:function(event){chart.app.wheelScroll(scroll,event.angleDelta.y);event.accepted=true} }
+        WheelHandler {
+            target:null;acceptedDevices:PointerDevice.Mouse
+            onWheel:function(event){
+                if(scroll.contentHeight>scroll.height+1)chart.app.wheelScroll(scroll,event.angleDelta.y)
+                else chart.app.resultsView.fileWheel(event.angleDelta.y)
+                event.accepted=true
+            }
+        }
         Repeater {
             model:chart.visible ? chart.layout(chart.app.mapRows,scroll.width,scroll.contentHeight) : []
             delegate:Rectangle {
@@ -86,6 +93,11 @@ ColumnLayout {
                 }
             }
         }
-        UiText {anchors.centerIn:parent;visible:chart.app.mapBusy;text:"Построение карты…";color:chart.app.muted}
+        UiText {
+            anchors.centerIn:parent
+            visible:chart.app.mapRows.length===0 && !chart.app.mapBusy
+            text:chart.app.mapBusy?"Построение карты…":"В этой папке нет объектов"
+            color:chart.app.muted
+        }
     }
 }

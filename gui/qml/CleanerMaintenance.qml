@@ -20,7 +20,7 @@ Flickable {
         spacing:14
         Rectangle {
             implicitWidth:40;implicitHeight:40;radius:10;color:page.app.control
-            Glyph {anchors.centerIn:parent;name:item.glyph;ink:page.app.accent}
+            Glyph {anchors.centerIn:parent;visible:item.y+item.height/2>=page.contentY+10 && item.y+item.height/2<=page.contentY+page.height-10;name:item.glyph;ink:page.app.accent}
         }
         ColumnLayout {
             Layout.fillWidth:true;Layout.minimumWidth:0;spacing:5

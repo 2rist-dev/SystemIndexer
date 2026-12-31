@@ -1,6 +1,6 @@
 [package]
 name = "system-indexer-gui"
-version = "0.8.0-beta.8"
+version = "0.8.0-beta.9"
 edition = "2021"
 [dependencies]
 cxx = "1"
@@ -10,6 +10,7 @@ rusqlite = { version = "0.44", features = ["bundled", "hooks"] }
 serde_json = "1"
 system-indexer = { path = "../core" }
 [target.'cfg(windows)'.dependencies]
+sha2 = "0.10.9"
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation","Win32_Security","Win32_Storage_FileSystem","Win32_System_Registry","Win32_Security_Cryptography"] }
 [dev-dependencies]
 tempfile = "3"

@@ -12,6 +12,10 @@ Item {
     Accessible.ignored: true
     function outline(icon) {
         switch (icon) {
+        case "star": return "M12 2 L15 8.6 L22 9.4 L16.8 14.2 L18.2 21.5 L12 17.8 L5.8 21.5 L7.2 14.2 L2 9.4 L9 8.6 Z"
+        case "registry": return "M3 3 H10 V10 H3 Z M14 3 H21 V10 H14 Z M14 14 H21 V21 H14 Z M3 14 H10 V21 H3 Z M6.5 10 V14 M10 17.5 H14"
+        case "sidebar": return "M3 4 H21 V20 H3 Z M10 4 V20 M5.5 8 H7.5 M5.5 12 H7.5"
+        case "text": return "M4 6 V3 H20 V6 M12 3 V20 M8 20 H16"
         case "clean": return "M12 12 L20 3 Q21 2 22 3 Q23 4 22 5 L14 14 M12 10 Q8 9 6 13 Q4 17 2 18 Q7 22 15 21 L18 16 Z M8 20 L11 17 M12 21 L14 19 M4 3 V9 M1 6 H7 M10 2 V5 M8.5 3.5 H11.5"
         case "shield": return "M12 2 L21 6 V11 Q21 18 12 22 Q3 18 3 11 V6 Z M8 12 L11 15 L16 9"
         case "trash": return "M3 6 H21 M9 6 V3 H15 V6 M5 6 L6 20 Q6 21 8 21 H16 Q18 21 18 20 L19 6 M10 10 V17 M14 10 V17"

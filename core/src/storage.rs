@@ -36,6 +36,7 @@ pub fn sibling(path: &Path, suffix: &str) -> PathBuf {
 /// file is not a stale lock. The watcher and writer have independent leases.
 pub struct Lease {
     _lock: File,
+    _reservation: Option<File>,
 }
 impl Lease {
     fn acquire(path: &Path, suffix: &str) -> R<Option<Self>> {
@@ -46,13 +47,25 @@ impl Lease {
             .truncate(false)
             .open(sibling(path, suffix))?;
         match file.try_lock() {
-            Ok(()) => Ok(Some(Self { _lock: file })),
+            Ok(()) => Ok(Some(Self {
+                _lock: file,
+                _reservation: None,
+            })),
             Err(std::fs::TryLockError::WouldBlock) => Ok(None),
             Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
         }
     }
     pub fn writer(path: &Path) -> R<Self> {
-        Self::try_writer(path)?.ok_or_else(|| "База уже обновляется другим процессом".into())
+        let reservation = Self::reserve(path)?;
+        let mut writer = Self::try_writer(path)?.ok_or("База уже обновляется другим процессом")?;
+        writer._reservation = Some(reservation._lock);
+        Ok(writer)
+    }
+    /// A staged rebuild excludes competing rebuilds, SQL writes and maintenance.
+    /// Folder refreshes can keep writing the old, searchable index until publish.
+    pub fn reserve(path: &Path) -> R<Self> {
+        Self::acquire(path, ".rebuild.lock")?
+            .ok_or_else(|| "База уже обновляется другим процессом".into())
     }
     pub(crate) fn try_writer(path: &Path) -> R<Option<Self>> {
         Self::acquire(path, ".writer.lock")
