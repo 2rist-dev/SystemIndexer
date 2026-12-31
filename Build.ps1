@@ -24,7 +24,7 @@ if (!$crtDir) { throw 'MSVC redistributable CRT not found' }
 Copy-Item "$($crtDir.FullName)/*.dll" $stage
 if (Test-Path "$stage/qmltooling") { Remove-Item -LiteralPath "$stage/qmltooling" -Recurse -Force }
 foreach ($dll in @('msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll')) { if (!(Test-Path "$stage/$dll")) { throw "Missing CRT $dll" } }
-Copy-Item README.md,CHANGELOG.md,ROADMAP-0.8.0.md $stage
+Copy-Item README.md,CHANGELOG.md,ROADMAP-0.8.0.md,ROADMAP-0.9.0.md $stage
 foreach ($folder in @("mcp","docs/images")) {
     $dir = Join-Path $stage $folder
     New-Item -ItemType Directory -Path $dir -Force | Out-Null
