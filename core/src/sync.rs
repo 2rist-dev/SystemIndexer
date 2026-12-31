@@ -10,6 +10,7 @@ use crate::{
 };
 use rusqlite::{params, Connection, OptionalExtension};
 use std::{
+    cell::OnceCell,
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
     fs,
     path::{Path, PathBuf},
@@ -493,6 +494,99 @@ fn apply_jobs(
     Ok(changed)
 }
 
+struct FolderRoot {
+    id: i64,
+    volume: i64,
+    path: String,
+    key: String,
+    identity: Option<String>,
+    // An unplugged device can have thousands of waiting operations. Probe
+    // each root at most once per pass, including unsuccessful probes.
+    available: OnceCell<Result<(), String>>,
+}
+impl FolderRoot {
+    fn check(&self) -> R<()> {
+        let result = self.available.get_or_init(|| {
+            let actual = Entry::stat(Path::new(&self.path), self.path.clone())
+                .map_err(|e| format!("Недоступна папка {}. {e}", self.path))?;
+            if actual.kind != 1 || self.identity.is_some() && actual.fid != self.identity {
+                return Err("Корневая папка изменилась. Проверьте подключение диска.".into());
+            }
+            Ok(())
+        });
+        result.clone().map_err(Into::into)
+    }
+}
+
+/// The writer lease keeps the current roots and exclusions stable until
+/// commit. No root availability information survives this refresh pass.
+struct FolderRefresh {
+    connection: Connection,
+    _lock: storage::Lease,
+    scope: FolderScope,
+}
+
+struct FolderScope {
+    roots: Vec<FolderRoot>,
+    exclusions: Exclusions,
+}
+
+impl FolderRefresh {
+    fn open(db: &Path, control: &Control, target: Option<&Path>) -> R<Option<Self>> {
+        let Some(lock) = storage::Lease::try_writer(db)? else {
+            return Ok(None);
+        };
+        let mut connection = storage::write(db)?;
+        control.install(&mut connection)?;
+        storage::prepare(&mut connection, db)?;
+        storage::wal(&connection)?;
+        let rules: String =
+            connection.query_row("SELECT rules FROM scan_config", [], |r| r.get(0))?;
+        let exclusions = Exclusions::new(db, &rules, target)?;
+        let roots = connection
+            .prepare("SELECT id,volume,name,file_id FROM entries WHERE parent IS NULL AND kind=1")?
+            .query_map([], |r| {
+                let path: String = r.get(2)?;
+                Ok(FolderRoot {
+                    id: r.get(0)?,
+                    volume: r.get(1)?,
+                    key: crate::paths::key(&path),
+                    path,
+                    identity: r.get(3)?,
+                    available: OnceCell::new(),
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(Some(Self {
+            connection,
+            _lock: lock,
+            scope: FolderScope { roots, exclusions },
+        }))
+    }
+}
+
+impl FolderScope {
+    fn root(&self, folder: &Path) -> R<Option<&FolderRoot>> {
+        if !folder.is_absolute()
+            || folder
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+            || self.exclusions.contains(folder)
+        {
+            return Ok(None);
+        }
+        let key = crate::paths::key(&folder.to_string_lossy());
+        let root = self
+            .roots
+            .iter()
+            .find(|r| crate::paths::inside(&key, &r.key));
+        if let Some(root) = root {
+            root.check()?;
+        }
+        Ok(root)
+    }
+}
+
 /// Update only the parents affected by a file operation. A busy writer is
 /// distinguishable from an I/O error so a caller can retain and retry its work.
 /// Never advance a USN cursor here: other changes may still need replaying.
@@ -510,64 +604,37 @@ pub(crate) fn refresh_scoped(
     if folders.is_empty() {
         return Ok(Some(Stats::default()));
     }
-    let Some(_lock) = storage::Lease::try_writer(db)? else {
+    let Some(refresh) = FolderRefresh::open(db, control, target)? else {
         return Ok(None);
     };
-    let mut c = storage::write(db)?;
-    control.install(&mut c)?;
-    storage::prepare(&mut c, db)?;
-    storage::wal(&c)?;
+    refresh_selected(refresh, folders, control, start).map(Some)
+}
+
+fn refresh_selected(
+    mut refresh: FolderRefresh,
+    folders: &[PathBuf],
+    control: &Control,
+    start: Instant,
+) -> R<Stats> {
     let mut stats = Stats {
         phase: "refresh".into(),
         engine: "folders".into(),
         ..Stats::default()
     };
-    let tx = c.transaction()?;
-    let rules: String = tx.query_row("SELECT rules FROM scan_config", [], |r| r.get(0))?;
-    let exclusions = Exclusions::new(db, &rules, target)?;
+    let tx = refresh.connection.transaction()?;
     let mut jobs = vec![];
     let mut unique = HashSet::new();
-    let roots = tx
-        .prepare("SELECT id,volume,name,file_id FROM entries WHERE parent IS NULL AND kind=1")?
-        .query_map([], |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, i64>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, Option<String>>(3)?,
-            ))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    let mut checked = HashSet::new();
     for folder in folders {
         control.checkpoint()?;
-        if !folder.is_absolute()
-            || folder
-                .components()
-                .any(|c| matches!(c, std::path::Component::ParentDir))
-            || exclusions.contains(folder)
-        {
-            continue;
-        }
-        let target = crate::paths::key(&folder.to_string_lossy());
-        let Some((root_id, vol, root, identity)) = roots
-            .iter()
-            .find(|(_, _, root, _)| crate::paths::inside(&target, &crate::paths::key(root)))
-        else {
+        let Some(root) = refresh.scope.root(folder)? else {
             continue;
         };
-        if checked.insert(*vol) {
-            let actual = Entry::stat(Path::new(root), root.clone())?;
-            if actual.kind != 1 || identity.is_some() && actual.fid != *identity {
-                return Err("Корневая папка изменилась. Проверьте подключение диска.".into());
-            }
-        }
         // Directory trees can be created, replaced or removed faster than we
         // consume events. Start at the closest *existing* indexed ancestor.
         for path in folder.ancestors() {
             let key = crate::paths::key(&path.to_string_lossy());
-            let (id, existing) = if key == crate::paths::key(root) {
-                (*root_id, PathBuf::from(root))
+            let (id, existing) = if key == root.key {
+                (root.id, PathBuf::from(&root.path))
             } else {
                 let Ok(actual) = Entry::stat(path, String::new()) else {
                     continue;
@@ -579,7 +646,7 @@ pub(crate) fn refresh_scoped(
                     tx.prepare_cached(
                         "SELECT id FROM entries WHERE volume=? AND file_id=? AND kind=1",
                     )?
-                    .query_row(params![vol, fid], |r| r.get(0))
+                    .query_row(params![root.volume, fid], |r| r.get(0))
                     .optional()?
                 } else {
                     crate::search::resolve(&tx, &path.to_string_lossy()).ok()
@@ -603,7 +670,7 @@ pub(crate) fn refresh_scoped(
             if unique.insert(id) {
                 jobs.push(Job {
                     id,
-                    volume: *vol,
+                    volume: root.volume,
                     path: existing,
                     recursive: false,
                 });
@@ -612,13 +679,21 @@ pub(crate) fn refresh_scoped(
         }
     }
     let workers = jobs.len().clamp(1, 6);
-    apply_jobs(&tx, jobs, exclusions, workers, &mut stats, control, start)?;
+    apply_jobs(
+        &tx,
+        jobs,
+        refresh.scope.exclusions,
+        workers,
+        &mut stats,
+        control,
+        start,
+    )?;
     control.checkpoint()?;
     tx.commit()?;
     stats.current.clear();
     stats.phase = "complete".into();
     control.report(&mut stats, start);
-    Ok(Some(stats))
+    Ok(stats)
 }
 
 /// Called from the file worker before it reports completion. The OS change is
@@ -673,6 +748,8 @@ pub(crate) fn retry_pending(db: &Path, control: &Control) -> R<bool> {
         return Ok(false);
     }
     let mut pending = vec![];
+    let start = Instant::now();
+    let mut refresh = None;
     let mut folders = HashSet::new();
     let mut error = None;
     for file in fs::read_dir(&dir)? {
@@ -705,22 +782,39 @@ pub(crate) fn retry_pending(db: &Path, control: &Control) -> R<bool> {
             );
             continue;
         };
+        // A single request can describe both sides of a move. Select it as
+        // a unit, then coalesce only the ready requests for one transaction.
+        // Offline requests must not consume the ready batch's 128 slots.
+        let pass = match &mut refresh {
+            Some(pass) => pass,
+            None => {
+                let Some(pass) = FolderRefresh::open(db, control, None)? else {
+                    return Ok(true);
+                };
+                refresh.insert(pass)
+            }
+        };
+        if let Err(e) = batch
+            .iter()
+            .try_for_each(|p| pass.scope.root(p).map(|_| ()))
+        {
+            error = Some(e.to_string());
+            continue;
+        }
         folders.extend(batch);
         pending.push(file);
         if pending.len() >= 128 || folders.len() >= 4096 {
             break;
         }
     }
-    if pending.is_empty() {
+    let Some(refresh) = refresh.filter(|_| !pending.is_empty()) else {
         return match error {
             Some(e) => Err(e.into()),
             None => Ok(false),
         };
-    }
-    let folders: Vec<_> = folders.into_iter().collect();
-    let Some(stats) = refresh_folders(db, &folders, control)? else {
-        return Ok(true);
     };
+    let folders: Vec<_> = folders.into_iter().collect();
+    let stats = refresh_selected(refresh, &folders, control, start)?;
     if stats.errors != 0 {
         return Err("Не удалось прочитать изменённую папку.".into());
     }

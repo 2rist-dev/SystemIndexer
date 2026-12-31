@@ -410,6 +410,8 @@ fn run(
     let mut events = Events::default();
     let mut changes = Changes::default();
     let mut retry = next;
+    let initial_retry = Duration::from_millis(180);
+    let mut error_delay = initial_retry;
     let mut observer = next;
     let mut validate_events = next;
     let mut external = false;
@@ -443,6 +445,7 @@ fn run(
             Ok(Command::Shutdown) | Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
             Ok(Command::Observe) => {
                 retry = Instant::now();
+                error_delay = initial_retry;
                 let info = inspect(&db);
                 state.lock().unwrap_or_else(|e| e.into_inner()).info = info;
                 continue;
@@ -476,14 +479,21 @@ fn run(
                     let result = sync::retry_pending(&db, &control);
                     let was_pending = pending;
                     pending = !matches!(result, Ok(false));
-                    retry = time
-                        + if result.is_err() {
-                            Duration::from_secs(4)
-                        } else if pending {
-                            Duration::from_millis(180)
+                    // Recover promptly after a brief disconnect without
+                    // continually opening a device that stays offline.
+                    let delay = if result.is_err() {
+                        let delay = error_delay;
+                        error_delay = (delay * 2).min(Duration::from_secs(4));
+                        delay
+                    } else {
+                        error_delay = initial_retry;
+                        if pending {
+                            initial_retry
                         } else {
                             Duration::from_secs(1)
-                        };
+                        }
+                    };
+                    retry = Instant::now() + delay;
                     inspect_now = pending || was_pending;
                     if let Err(e) = result {
                         update_error = e.to_string();

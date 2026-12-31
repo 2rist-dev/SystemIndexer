@@ -163,6 +163,143 @@ fn busy_writer_and_restart_preserve_updates_even_if_monitoring_off() -> R<()> {
 }
 
 #[test]
+fn offline_root_does_not_delay_independent_updates_or_split_a_move() -> R<()> {
+    let d = tempfile::tempdir()?;
+    let db = d.path().join("index.sqlite");
+    let a = d.path().join("A");
+    let b = d.path().join("B");
+    let offline = d.path().join("offline");
+    let dest = b.join("destination");
+    let source = a.join("move.txt");
+    let moved = dest.join("move.txt");
+    let separate = b.join("new.txt");
+    fs::create_dir(&a)?;
+    fs::create_dir_all(&dest)?;
+    fs::write(&source, b"moved")?;
+    let roots = [a.display().to_string(), b.display().to_string()];
+    scan::build(
+        &db,
+        &roots,
+        false,
+        &Settings::default(),
+        &Control::default(),
+    )?;
+    let c = storage::read(&db)?;
+    let exists = |p: &Path| search::resolve(&c, &p.display().to_string()).is_ok();
+    let queue = storage::sibling(&db, ".updates");
+    let lock = storage::Lease::writer(&db)?;
+    fs::rename(&source, &moved)?;
+    fs::write(&separate, b"new")?;
+    for folders in [vec![a.clone(), dest.clone()], vec![b.clone()]] {
+        let mut response = json!({});
+        sync::after_files(&db, folders.into_iter().collect(), &mut response);
+        assert_eq!(response["index_pending"], true, "{response}");
+    }
+    fs::rename(&a, &offline)?;
+    drop(lock);
+    let w = Watcher::new(db.clone(), Settings::default(), false, 300);
+    wait_for(
+        || exists(&separate) && w.status()["pending_files"] == true,
+        "independent operation on the available root",
+    );
+    assert!(exists(&source) && !exists(&moved));
+    assert_eq!(fs::read_dir(&queue)?.count(), 1);
+    assert_eq!(
+        search::entry(&c, search::resolve(&c, &roots[1])?)?["bytes"],
+        3
+    );
+    drop(w);
+    // The failed operation has to survive a restart. Only re-list parents,
+    // never move a file again or repeat the already committed update.
+    fs::rename(&offline, &a)?;
+    let w = Watcher::new(db.clone(), Settings::default(), false, 300);
+    wait_for(
+        || exists(&moved) && !exists(&source) && fs::read_dir(&queue).unwrap().count() == 0,
+        "reconnected root after restart",
+    );
+    wait_for(
+        || w.status()["pending_files"] == false,
+        "no pending changes",
+    );
+    assert_eq!(fs::read(&moved)?, b"moved");
+    assert_eq!(
+        search::entry(&c, search::resolve(&c, &roots[0])?)?["bytes"],
+        0
+    );
+    assert_eq!(
+        search::entry(&c, search::resolve(&c, &roots[1])?)?["bytes"],
+        8
+    );
+    let created: i64 = c.query_row(
+        "SELECT count(*) FROM change_log WHERE path=? AND action='created'",
+        [separate.display().to_string()],
+        |r| r.get(0),
+    )?;
+    assert_eq!(created, 1);
+    drop(w);
+    storage::check(&c, true)
+}
+
+#[test]
+fn replaced_root_cannot_consume_the_entire_retry_batch() -> R<()> {
+    let d = tempfile::tempdir()?;
+    let db = d.path().join("index.sqlite");
+    let a = d.path().join("disk");
+    let b = d.path().join("disk-two");
+    let detached = d.path().join("original");
+    fs::create_dir(&a)?;
+    fs::create_dir(&b)?;
+    fs::write(a.join("old.txt"), b"old")?;
+    let roots = [a.display().to_string(), b.display().to_string()];
+    scan::build(
+        &db,
+        &roots,
+        false,
+        &Settings::default(),
+        &Control::default(),
+    )?;
+    let c = storage::read(&db)?;
+    let exists = |p: &Path| search::resolve(&c, &p.display().to_string()).is_ok();
+    let queue = storage::sibling(&db, ".updates");
+    fs::create_dir(&queue)?;
+    let record = serde_json::to_vec(&[&a])?;
+    for i in 0..130 {
+        fs::write(queue.join(format!("folders-{i:03}.json")), &record)?;
+    }
+    fs::write(queue.join("folders-999.json"), serde_json::to_vec(&[&b])?)?;
+    fs::write(a.join("returned.txt"), b"123")?;
+    fs::rename(&a, &detached)?;
+    fs::create_dir(&a)?;
+    fs::write(a.join("other.txt"), b"different device")?;
+    fs::write(b.join("ok.txt"), b"OK")?;
+    let w = Watcher::new(db.clone(), Settings::default(), false, 300);
+    wait_for(
+        || exists(&b.join("ok.txt")) && w.status()["pending_files"] == true,
+        "ready request after a full batch of disconnected ones",
+    );
+    assert!(exists(&a.join("old.txt")) && !exists(&a.join("other.txt")));
+    assert_eq!(fs::read_dir(&queue)?.count(), 130);
+    fs::rename(&a, d.path().join("replacement"))?;
+    fs::rename(&detached, &a)?;
+    // With monitoring disabled, the queue must recover on its own.
+    let reconnected = Instant::now();
+    wait_for(
+        || exists(&a.join("returned.txt")) && w.status()["pending_files"] == false,
+        "original identity and second batch",
+    );
+    assert_eq!(fs::read_dir(&queue)?.count(), 0);
+    assert!(reconnected.elapsed() < Duration::from_secs(3));
+    assert_eq!(w.status()["error"], "");
+    let count: i64 = c.query_row(
+        "SELECT count(*) FROM change_log WHERE action='created'",
+        [],
+        |r| r.get(0),
+    )?;
+    assert_eq!(count, 2);
+    storage::check(&c, true)
+}
+
+#[test]
 fn corrupt_request_does_not_block_other_file_operations() -> R<()> {
     let d = tempfile::tempdir()?;
     let root = d.path().join("root");
