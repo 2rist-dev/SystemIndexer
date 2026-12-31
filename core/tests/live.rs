@@ -104,6 +104,34 @@ fn targeted_updates_are_atomic_and_leave_other_changes_for_usn() -> R<()> {
     assert_eq!(search::entry(&c, lookup(&root)?)?["bytes"], 6);
     storage::check(&c, true)
 }
+
+#[test]
+fn file_action_refresh_commits_before_the_operation_returns() -> R<()> {
+    let d = tempfile::tempdir()?;
+    let root = d.path().join("root");
+    let db = d.path().join("index.sqlite");
+    fs::create_dir_all(root.join("incoming"))?;
+    build(&db, &root)?;
+
+    let created = root.join("incoming/new.txt");
+    fs::write(&created, b"fresh")?;
+    let mut response = json!({});
+    sync::after_files(&db, HashSet::from([root.join("incoming")]), &mut response);
+
+    assert_eq!(response["index_updated"], true, "{response}");
+    let c = storage::read(&db)?;
+    assert!(search::resolve(&c, &created.display().to_string()).is_ok());
+    assert_eq!(
+        c.query_row(
+            "SELECT action FROM change_log ORDER BY seq DESC LIMIT 1",
+            [],
+            |r| { r.get::<_, String>(0) }
+        )?,
+        "created"
+    );
+    storage::check(&c, true)
+}
+
 #[test]
 fn busy_writer_and_restart_preserve_updates_even_if_monitoring_off() -> R<()> {
     let d = tempfile::tempdir()?;
