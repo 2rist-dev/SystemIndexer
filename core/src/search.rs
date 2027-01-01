@@ -3,6 +3,7 @@ use crate::{storage, R};
 use rusqlite::{params_from_iter, types::Value as Sql, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
+mod path_order;
 
 pub fn join(parent: &str, name: &str) -> String {
     if parent.is_empty() {
@@ -292,6 +293,40 @@ impl Filter {
 pub fn find(c: &Connection, filter: &Filter, offset: usize, limit: usize) -> R<Value> {
     find_page(c, filter, offset, limit, None, false)
 }
+
+// SQLite NOCASE covers ASCII only, while FTS trigrams need three letters.
+// Enumerate at most four short Russian case variants. All candidates still
+// go through the same Unicode and wildcard checks as a full scan.
+fn index_spellings(name: &str) -> Vec<String> {
+    if name.is_empty() {
+        return vec![];
+    }
+    if name.is_ascii() {
+        return vec![name.to_owned()];
+    }
+    if name.chars().count() > 2 {
+        return vec![];
+    }
+    let mut variants = vec![String::new()];
+    for ch in name.chars() {
+        if ch.is_ascii() {
+            for s in &mut variants {
+                s.push(ch);
+            }
+        } else if matches!(ch, 'а'..='я' | 'ё') {
+            for i in 0..variants.len() {
+                let mut alt = variants[i].clone();
+                alt.extend(ch.to_uppercase());
+                variants[i].push(ch);
+                variants.push(alt);
+            }
+        } else {
+            return vec![];
+        }
+    }
+    variants
+}
+
 pub fn find_page(
     c: &Connection,
     filter: &Filter,
@@ -335,8 +370,9 @@ pub fn find_page(
     } else {
         &f.extension
     };
-    let exact = f.mode == "exact" && f.name.is_ascii() && !f.name.is_empty();
-    let prefix = f.mode == "prefix" && f.name.is_ascii() && !f.name.is_empty();
+    let variants = index_spellings(&f.name);
+    let exact = f.mode == "exact" && !variants.is_empty();
+    let prefix = f.mode == "prefix" && !variants.is_empty();
     let indexed =
         !exact && !prefix && needle.chars().count() >= 3 && storage::exists(c, "name_search")?;
     let totals =
@@ -361,20 +397,23 @@ pub fn find_page(
         sql.push_str("AND name_search MATCH ? ");
         values.push(format!("\"{}\"", needle.replace('"', "\"\"")).into());
     } else if exact {
-        sql.push_str("AND e.name=? COLLATE NOCASE ");
-        values.push(f.name.clone().into());
+        sql.push_str("AND e.name COLLATE NOCASE IN (");
+        sql.push_str(&vec!["?"; variants.len()].join(","));
+        sql.push_str(") ");
+        values.extend(variants.into_iter().map(Sql::Text));
     } else if prefix {
-        sql.push_str("AND e.name LIKE ? ESCAPE '!' ");
-        values.push(
-            format!(
-                "{}%",
-                f.name
-                    .replace('!', "!!")
-                    .replace('%', "!%")
-                    .replace('_', "!_")
-            )
-            .into(),
-        );
+        sql.push_str("AND (");
+        sql.push_str(&vec!["e.name LIKE ? ESCAPE '!'"; variants.len()].join(" OR "));
+        sql.push_str(") ");
+        for v in variants {
+            values.push(
+                format!(
+                    "{}%",
+                    v.replace('!', "!!").replace('%', "!%").replace('_', "!_")
+                )
+                .into(),
+            );
+        }
     }
     if let Some(v) = f.volume {
         sql.push_str("AND e.volume=? ");
@@ -442,6 +481,29 @@ pub fn find_page(
         }
     };
     let dir = if f.descending { "DESC" } else { "ASC" };
+    if let Some(rows) = path_order::page(
+        c,
+        f,
+        path_key.as_ref(),
+        offset,
+        limit,
+        scope_path.as_deref(),
+        explain,
+        indexed,
+    )? {
+        return Ok(finish_page(
+            rows,
+            f,
+            offset,
+            limit,
+            sig,
+            generation,
+            "path_tree",
+            explain,
+            needle,
+            scope_path,
+        ));
+    }
     let cmp = if f.descending { "<" } else { ">" };
     if f.sort != "path" {
         let plain = f.sort == "id" || f.sort.is_empty();
@@ -561,8 +623,6 @@ pub fn find_page(
             ordered.into_values().skip(offset).collect()
         };
     }
-    let more = results.len() > limit;
-    results.truncate(limit);
     let method = if indexed {
         "fts5"
     } else if exact || prefix {
@@ -572,6 +632,26 @@ pub fn find_page(
     } else {
         "scan"
     };
+    Ok(finish_page(
+        results, f, offset, limit, sig, generation, method, explain, needle, scope_path,
+    ))
+}
+
+fn finish_page(
+    mut results: Vec<Value>,
+    f: &Filter,
+    offset: usize,
+    limit: usize,
+    sig: u64,
+    generation: String,
+    method: &str,
+    explain: bool,
+    needle: &str,
+    scope_path: Option<String>,
+) -> Value {
+    let more = results.len() > limit;
+    results.truncate(limit);
+    let dir = if f.descending { "desc" } else { "asc" };
     let next = results
         .last()
         .filter(|_| more)
@@ -584,7 +664,7 @@ pub fn find_page(
             "ranking":"4 exact, 3 prefix, 2 substring, 1 wildcard, 0 empty query","tie_breaker":"id",
             "final_filter":"Unicode lowercase, extension and path filters","cursor":"Keyset within this index generation"});
     }
-    Ok(response)
+    response
 }
 
 pub fn generation(c: &Connection) -> R<String> {
