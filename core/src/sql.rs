@@ -209,6 +209,14 @@ pub fn execute(db: &Path, args: &Value, write: bool, limit: usize) -> R<Value> {
             deadline(&mut c, 120)?;
             catalog::totals(&c)?;
             c.execute_batch(catalog::STATS)?;
+            // Direct SQL changes carry no reliable per-file event list.
+            // Make feed clients re-list instead of silently skipping them.
+            if storage::exists(&c, "si_index_generation")? {
+                c.execute(
+                    "UPDATE si_index_generation SET id=lower(hex(randomblob(16)))",
+                    [],
+                )?;
+            }
         }
         if storage::exists(&c, "index_meta")? {
             c.execute("UPDATE index_meta SET revision=revision+1,changed_at=unixepoch() WHERE singleton=1",[])?;

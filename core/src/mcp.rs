@@ -48,6 +48,12 @@ pub fn tools(full: bool) -> Vec<Value> {
             json!({"id":id,"path":path,"limit":limit,"offset":offset}),&[],false,false),
         tool("get_entry","Look up one indexed file or folder by id or path. Includes parent, file identity, size and attributes.",
             json!({"id":id,"path":path}),&[],false,false),
+        tool("get_entries","Look up 1–100 absolute paths in one index snapshot, in input order. indexed describes the index, not a filesystem probe. state distinguishes absent, unavailable and replaced roots. For large replies repeat paths with the returned generation and next_offset as offset.",
+            json!({"paths":{"type":"array","minItems":1,"maxItems":100,"items":{"type":"string","minLength":1,"maxLength":32767}},
+               "generation":{"type":"string","maxLength":160},"offset":{"type":"integer","minimum":0,"maximum":99}}),&["paths"],false,false),
+        tool("changes_since","Read file changes in ascending seq. Continue the fixed range with next_cursor, then use checkpoint for the next poll. On resync_required obtain a fresh listing. Journal generation is independent of search revisions.",
+            json!({"generation":{"type":"string","minLength":1,"maxLength":128},"after_seq":number,"until_seq":number,
+                "cursor":{"type":"string","minLength":1,"maxLength":200},"limit":limit}),&[],false,false),
         tool("index_status","Index schema, roots, counts, sizes, freshness, errors, active access and background work.",json!({}),&[],false,false),
         tool("recent_changes","Newest indexed creates, edits, renames and removals. Retains 10,000 records. Use after_seq to poll.",
             json!({"after_seq":number,"limit":limit,"offset":offset}),&[],false,false),
@@ -87,6 +93,7 @@ pub fn tools(full: bool) -> Vec<Value> {
         .position(|t| t["name"] == "search_files")
         .unwrap();
     let extra = json!({"volumes":{"type":"array","minItems":1,"maxItems":64,"items":id},
+        "fields":{"type":"array","minItems":1,"maxItems":10,"items":{"type":"string","enum":["id","parent","name","kind","bytes","mtime","volume","path","volume_id","volume_state"]}},
         "roots":{"type":"array","minItems":1,"maxItems":64,"items":{"type":"string","minLength":1,"maxLength":4096}},
         "sort":{"type":"string","enum":["id","name","size","mtime","path","relevance"]},
         "order":{"type":"string","enum":["asc","desc"]},
@@ -523,14 +530,17 @@ impl Session {
                     args["cursor"].as_str(),
                     name == "explain_search",
                 )?;
-                search::annotate_volumes(&c, &mut result)?;
+                search::project(&c, &filter, &args["fields"], &mut result)?;
                 Ok(result)
             }
+            "get_entries" => search::get_entries(&c, args),
+            "changes_since" => crate::feed::changes(&c, args),
             "get_entry" => search::entry(&c, target(&c, args)?.ok_or("Specify id or path")?),
             "list_directory" => search::directory(&c, target(&c, args)?, offset, limit),
             "index_status" => {
                 let mut status = crate::roots::status(&c, &self.path)?;
                 status["generation"] = json!(search::generation(&c)?);
+                status["journal_generation"] = json!(crate::feed::epoch(&c)?);
                 status["layout"] = json!(if storage::exists(&c, "si_generation")? {
                     "per-volume"
                 } else {

@@ -2,6 +2,7 @@
 mod catalog;
 pub mod cleaner;
 mod events;
+pub mod feed;
 mod jobs;
 mod journal;
 mod listing;

@@ -3,7 +3,9 @@ use crate::{storage, R};
 use rusqlite::{params_from_iter, types::Value as Sql, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
+mod batch;
 mod path_order;
+pub use batch::get_entries;
 
 pub fn join(parent: &str, name: &str) -> String {
     if parent.is_empty() {
@@ -687,6 +689,42 @@ pub fn generation(c: &Connection) -> R<String> {
         })?
     };
     Ok(format!("{id}-{revision}"))
+}
+
+/// Keep the original response when no projection is requested. Never lose
+/// the cursor's hidden tie-breaker if id/path were omitted from the payload.
+pub fn project(c: &Connection, filter: &Filter, fields: &Value, result: &mut Value) -> R<()> {
+    if fields
+        .as_array()
+        .is_none_or(|a| a.iter().any(|s| s == "volume_state" || s == "volume_id"))
+    {
+        annotate_volumes(c, result)?;
+    }
+    let generation = result["generation"].as_str().unwrap_or_default().to_owned();
+    let rows = result["rows"]
+        .as_array_mut()
+        .ok_or("Нет результата поиска")?;
+    let mut size = 0usize;
+    let mut last = None;
+    for (i, row) in rows.iter_mut().enumerate() {
+        let id = row["id"].as_i64().ok_or("Нет идентификатора записи")?;
+        if let Some(keys) = fields.as_array() {
+            row.as_object_mut()
+                .ok_or("Поля недоступны")?
+                .retain(|k, _| keys.iter().any(|s| s == k.as_str()));
+        }
+        size += row.to_string().len() + 1;
+        if size > 440 * 1024 {
+            let last = last.ok_or("Слишком большой результат. Уточните список полей.")?;
+            let sig = signature(&generation, filter);
+            rows.truncate(i);
+            result["has_more"] = json!(true);
+            result["next_cursor"] = json!(format!("s1-{sig:016x}-{last}"));
+            break;
+        }
+        last = Some(id);
+    }
+    Ok(())
 }
 
 fn relevance(name: &str, query: &str) -> i64 {
