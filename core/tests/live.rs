@@ -453,6 +453,59 @@ fn paused_rebuild_keeps_current_index_live_and_replays_before_publish() -> R<()>
 
 #[cfg(windows)]
 #[test]
+fn reattach_after_inaccessible_root_and_busy_database() -> R<()> {
+    let d = tempfile::tempdir()?;
+    let a = d.path().join("A");
+    let b = d.path().join("B");
+    let unplugged = d.path().join("unplugged");
+    let db = d.path().join("index.sqlite");
+    fs::create_dir(&a)?;
+    fs::create_dir(&b)?;
+    fs::write(a.join("known"), b"old")?;
+    scan::build(
+        &db,
+        &[a.display().to_string(), b.display().to_string()],
+        false,
+        &Settings::default(),
+        &Control::default(),
+    )?;
+    let watcher = Watcher::new(db.clone(), Settings::default(), true, 300);
+    wait_for(|| watcher.status()["live_roots"] == 2, "both subscriptions");
+    let second = Watcher::new(db.clone(), Settings::default(), true, 300);
+    wait_for(|| second.status()["external"] == true, "monitor lease");
+    let c = storage::read(&db)?;
+    let exists = |p: &Path| search::resolve(&c, &p.display().to_string()).is_ok();
+    fs::rename(&a, &unplugged)?;
+    fs::create_dir(&a)?;
+    fs::write(a.join("other-device"), b"other")?;
+    wait_for(|| watcher.status()["live_roots"] == 1, "reject replacement");
+    let writer = storage::write(&db)?;
+    writer.execute_batch("BEGIN IMMEDIATE")?;
+    fs::write(b.join("live"), b"new")?;
+    thread::sleep(Duration::from_millis(180));
+    assert!(!exists(&b.join("live")));
+    writer.execute_batch("COMMIT")?;
+    wait_for(|| exists(&b.join("live")), "independent live root");
+    assert!(exists(&a.join("known")) && !exists(&a.join("other-device")));
+    fs::write(unplugged.join("returned"), b"restored")?;
+    fs::rename(&a, d.path().join("foreign"))?;
+    fs::rename(&unplugged, &a)?;
+    wait_for(
+        || watcher.status()["live_roots"] == 2 && exists(&a.join("returned")),
+        "reconnect",
+    );
+    assert!(exists(&a.join("known")) && !exists(&a.join("other-device")));
+    let count: i64 = c.query_row(
+        "SELECT count(*) FROM change_log WHERE action='created'",
+        [],
+        |r| r.get(0),
+    )?;
+    assert_eq!(count, 2);
+    storage::check(&c, true)
+}
+
+#[cfg(windows)]
+#[test]
 fn external_changes_are_visible_before_the_five_minute_poll() -> R<()> {
     let d = tempfile::tempdir()?;
     let root = d.path().join("indexed");

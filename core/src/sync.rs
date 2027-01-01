@@ -594,6 +594,26 @@ pub fn refresh_folders(db: &Path, folders: &[PathBuf], control: &Control) -> R<O
     refresh_scoped(db, folders, control, None)
 }
 
+/// Notification paths are hints, not atomic requests. An unavailable root
+/// is reconciled when its handle can be opened again. It must not prevent
+/// other roots in the same notification batch from updating.
+pub(crate) fn refresh_notifications(
+    db: &Path,
+    folders: &[PathBuf],
+    control: &Control,
+) -> R<Option<Stats>> {
+    let start = Instant::now();
+    let Some(refresh) = FolderRefresh::open(db, control, None)? else {
+        return Ok(None);
+    };
+    let ready: Vec<_> = folders
+        .iter()
+        .filter(|path| matches!(refresh.scope.root(path), Ok(Some(_))))
+        .cloned()
+        .collect();
+    refresh_selected(refresh, &ready, control, start).map(Some)
+}
+
 pub(crate) fn refresh_scoped(
     db: &Path,
     folders: &[PathBuf],
@@ -905,7 +925,7 @@ pub(crate) fn reconcile(
                 continue;
             }
         };
-        if identity.is_some() && actual.fid.is_some() && identity != actual.fid {
+        if identity.is_some() && identity != actual.fid {
             // Do not treat a different disk mounted at the same drive letter as deletions.
             stats.errors += 1;
             inaccessible += 1;
@@ -947,7 +967,14 @@ pub(crate) fn reconcile(
             }
         }
     }
-    if positions.is_empty() && inaccessible > 0 {
+    if !memory.seen.is_empty() {
+        // In-memory USN positions are only valid for accessible volumes.
+        // Returning disks can replay from the last committed checkpoint.
+        memory
+            .seen
+            .retain(|volume, _| positions.contains_key(volume));
+    }
+    if positions.is_empty() && inaccessible > 0 && (force || poll) {
         return Err(
             "Нет доступных папок для обновления. Проверьте подключение дисков и права.".into(),
         );

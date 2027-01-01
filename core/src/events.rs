@@ -19,7 +19,6 @@ pub(crate) struct Events {
     readers: Vec<windows::Reader>,
     exclusions: Exclusions,
     pub roots: usize,
-    expected: usize,
 }
 
 impl Events {
@@ -27,10 +26,14 @@ impl Events {
         !generation.is_empty() && self.generation == generation
     }
 
-    pub fn ensure(&mut self, db: &Path, generation: &str) -> R<()> {
-        if self.generation == generation && !generation.is_empty() && self.roots == self.expected {
-            return Ok(());
-        }
+    /// Check root identity again even when all handles are open. Windows keeps
+    /// a handle valid when a directory is renamed out from under its old path.
+    /// A newly attached root needs reconciliation to cover the blind interval.
+    pub fn ensure(&mut self, db: &Path, generation: &str) -> R<bool> {
+        #[cfg(windows)]
+        let mut attached = false;
+        #[cfg(not(windows))]
+        let attached = false;
         let c = storage::read(db)?;
         let rules: String = c.query_row("SELECT rules FROM scan_config", [], |r| r.get(0))?;
         self.exclusions = Exclusions::new(db, &rules, None)?;
@@ -39,23 +42,35 @@ impl Events {
             if self.generation != generation {
                 self.readers.clear();
             }
-            self.expected = 0;
             // Bound the kernel buffers. Other roots retain USN / timed reconciliation.
-            let mut q = c.prepare("SELECT root FROM volumes ORDER BY id LIMIT 128")?;
-            for path in q.query_map([], |r| r.get::<_, String>(0))? {
-                let root = PathBuf::from(path?);
-                self.expected += 1;
+            let mut q = c.prepare("SELECT name,file_id FROM entries WHERE parent IS NULL AND kind=1 ORDER BY volume LIMIT 128")?;
+            let mut live = HashSet::new();
+            for row in q.query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+            })? {
+                let (path, identity) = row?;
+                let root = PathBuf::from(path);
+                if let Some(id) = identity {
+                    if crate::ntfs::win::file_id(&root).as_ref() != Some(&id) {
+                        continue;
+                    }
+                } else if !root.is_dir() {
+                    continue;
+                }
+                live.insert(root.clone());
                 if self.readers.iter().any(|r| r.root == root) {
                     continue;
                 }
                 if let Ok(reader) = windows::Reader::new(root) {
                     self.readers.push(reader);
+                    attached = true;
                 }
             }
+            self.readers.retain(|reader| live.contains(&reader.root));
             self.roots = self.readers.len();
         }
         self.generation = generation.to_owned();
-        Ok(())
+        Ok(attached)
     }
 
     pub fn collect(&mut self, changes: &mut Changes) {

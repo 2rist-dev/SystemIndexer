@@ -419,6 +419,7 @@ fn run(
     let mut next_batch = next;
     let mut update_error = String::new();
     let mut commit_check = next;
+    let mut last_tick = SystemTime::now();
     loop {
         if exit.load(Ordering::Acquire) {
             break;
@@ -432,13 +433,16 @@ fn run(
         // Poll already-submitted I/O without blocking control messages. A
         // second GUI/MCP client observes the shared revision, never double-scans.
         if events.roots > 0 {
-            wake = wake.min(tick + Duration::from_millis(90));
+            wake = wake.min(tick + Duration::from_millis(40));
         }
         if external {
             wake = wake.min(observer);
         }
         if enabled {
             wake = wake.min(commit_check);
+            if lease.is_some() {
+                wake = wake.min(validate_events);
+            }
         }
         let timeout = wake.min(retry).saturating_duration_since(tick);
         let (req, auto) = match rx.recv_timeout(timeout) {
@@ -472,6 +476,22 @@ fn run(
             Ok(Command::Run(req)) => (req, false),
             Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
                 let time = Instant::now();
+                // Instant excludes suspended time on some Windows versions.
+                // A long wall-clock gap also covers hibernation or a blocked
+                // event loop. Reattach first, then replay USN or walk folders.
+                let wall = SystemTime::now();
+                if enabled
+                    && wall
+                        .duration_since(last_tick)
+                        .map_or(true, |gap| gap >= Duration::from_secs(8))
+                {
+                    next = time;
+                    poll = time;
+                    validate_events = time;
+                    events = Events::default();
+                    changes = Changes::default();
+                }
+                last_tick = wall;
                 let mut inspect_now = false;
                 let mut quick = None;
                 if retry <= time {
@@ -514,23 +534,27 @@ fn run(
                         next = time;
                         poll = time;
                         validate_events = time;
-                    } else if time >= next_batch && !changes.folders.is_empty() && time < next {
+                    } else if time >= next_batch && !changes.folders.is_empty() {
                         let dirs = changes.folders.iter().cloned().collect::<Vec<_>>();
-                        match sync::refresh_folders(&db, &dirs, &Control::with_cancel(exit.clone()))
-                        {
+                        match sync::refresh_notifications(
+                            &db,
+                            &dirs,
+                            &Control::with_cancel(exit.clone()),
+                        ) {
                             Ok(Some(stats)) => {
                                 changes.folders.clear();
                                 quick = Some(stats);
                                 inspect_now = true;
-                                next_batch = Instant::now() + Duration::from_millis(40);
+                                next_batch = Instant::now() + Duration::from_millis(20);
                             }
                             Ok(None) => {
                                 next_batch = time + Duration::from_millis(180);
                             }
                             Err(_) => {
-                                next = time;
+                                // Keep the hints until the writer is available.
+                                next_batch = time + Duration::from_millis(180);
                                 poll = time;
-                                changes = Changes::default();
+                                next = next.min(time + Duration::from_secs(1));
                             }
                         }
                     }
@@ -539,7 +563,7 @@ fn run(
                 // trigger a filesystem event, especially on another share.
                 if inspect_now || external && time >= observer || enabled && time >= commit_check {
                     commit_check = time + Duration::from_secs(1);
-                    observer = time + Duration::from_millis(350);
+                    observer = time + Duration::from_millis(140);
                     let info = inspect(&db);
                     if enabled
                         && lease.is_some()
@@ -571,6 +595,17 @@ fn run(
                 if external && time < next {
                     // Take over promptly if the original monitoring client exits.
                     next = next.min(time + Duration::from_millis(750));
+                }
+                if enabled && lease.is_some() && time >= validate_events {
+                    let info = inspect(&db);
+                    if let Some(gen) = info["generation"].as_str() {
+                        if events.ensure(&db, gen).unwrap_or(false) {
+                            next = time;
+                            poll = time;
+                        }
+                    }
+                    state.lock().unwrap_or_else(|e| e.into_inner()).live_roots = events.roots;
+                    validate_events = time + Duration::from_secs(2);
                 }
                 if time < next || !enabled {
                     continue;
@@ -614,7 +649,7 @@ fn run(
                     if let Some(gen) = info["generation"].as_str() {
                         let _ = events.ensure(&db, gen);
                     }
-                    validate_events = time + Duration::from_secs(10);
+                    validate_events = time + Duration::from_secs(2);
                 }
                 (Request::refresh(settings.clone(), false), true)
             }
@@ -674,6 +709,8 @@ fn run(
                 r
             }
         };
+        // The operation may take minutes. A long scan alone is not a resume.
+        last_tick = SystemTime::now();
         let info = inspect(&db);
         let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
         s.active = None;
@@ -707,7 +744,7 @@ fn run(
                     s.error = err.to_string();
                 }
                 if auto {
-                    next = Instant::now() + Duration::from_secs(15);
+                    next = Instant::now() + Duration::from_secs(2);
                 }
             }
         }
