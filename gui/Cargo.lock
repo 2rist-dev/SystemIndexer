@@ -691,7 +691,7 @@ dependencies = [
 
 [[package]]
 name = "system-indexer"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "crossbeam-channel",
  "getrandom",
@@ -704,7 +704,7 @@ dependencies = [
 
 [[package]]
 name = "system-indexer-gui"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "cc",
  "cxx",

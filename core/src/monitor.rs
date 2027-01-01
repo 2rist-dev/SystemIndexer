@@ -233,11 +233,16 @@ fn rebuild_online(
 }
 
 fn inspect(db: &Path) -> Value {
+    inspect_since(db, &Value::Null)
+}
+
+fn inspect_since(db: &Path, previous: &Value) -> Value {
     let stage = checkpoint(db);
     let saved = stage.is_file();
     let mut result =
         json!({"exists":db.is_file(),"checkpoint":saved,"revision":0,"revision_time":0});
     if let Ok(c) = storage::read(db) {
+        let _ = c.execute_batch("BEGIN");
         if let Ok((revision, time)) =
             c.query_row("SELECT revision,prepared_at FROM index_meta", [], |r| {
                 Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
@@ -251,6 +256,48 @@ fn inspect(db: &Path) -> Value {
                 })
                 .unwrap_or_else(|_| format!("legacy-{time}"));
             result["generation"] = json!(id);
+            // An optional small delta lets a view ignore changes in unrelated
+            // folders. A gap, SQL write, rollover or uncertain read always
+            // falls back to a normal refresh. Do not carry paths across scans.
+            if let Ok(end) = c.query_row("SELECT coalesce(max(seq),0) FROM change_log", [], |r| {
+                r.get::<_, i64>(0)
+            }) {
+                result["seq"] = json!(end);
+                if previous["generation"] == result["generation"] {
+                    if previous["revision"] == revision && previous["seq"] == end {
+                        result["delta"] = previous["delta"].clone();
+                    } else if previous["revision"].as_i64() == revision.checked_sub(1) {
+                        if let Some(start) = previous["seq"]
+                            .as_i64()
+                            .filter(|&n| n < end && n >= end.saturating_sub(64))
+                        {
+                            let delta = (|| -> R<Vec<String>> {
+                                let mut stmt = c.prepare("SELECT seq,path,previous_path FROM change_log WHERE seq>? ORDER BY seq")?;
+                                let mut rows = stmt.query([start])?;
+                                let mut paths = vec![];
+                                let mut expected = start;
+                                while let Some(row) = rows.next()? {
+                                    expected += 1;
+                                    if row.get::<_, i64>(0)? != expected {
+                                        return Err("journal gap".into());
+                                    }
+                                    paths.push(row.get(1)?);
+                                    if let Some(old) = row.get::<_, Option<String>>(2)? {
+                                        paths.push(old);
+                                    }
+                                }
+                                if expected != end {
+                                    return Err("journal gap".into());
+                                }
+                                Ok(paths)
+                            })();
+                            if let Ok(paths) = delta {
+                                result["delta"] = json!({"from":revision-1,"paths":paths});
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
     result
@@ -564,7 +611,8 @@ fn run(
                 if inspect_now || external && time >= observer || enabled && time >= commit_check {
                     commit_check = time + Duration::from_secs(1);
                     observer = time + Duration::from_millis(140);
-                    let info = inspect(&db);
+                    let previous = state.lock().unwrap_or_else(|e| e.into_inner()).info.clone();
+                    let info = inspect_since(&db, &previous);
                     if enabled
                         && lease.is_some()
                         && info["generation"].is_string()

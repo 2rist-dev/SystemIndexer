@@ -320,6 +320,9 @@ ApplicationWindow {
         var newGeneration=String(info.generation||info.revision_time||0)
         var replaced=!!generation && newGeneration!==generation
         var changed=revision>=0 && info.revision!==revision
+        var outside=changed && !replaced && !manual && !busy && !fileBusy && !requestedAddress &&
+                    mode==="tree" && pathText && info.delta && info.delta.from===revision &&
+                    !affectsFolder(info.delta.paths, pathText)
         revision=info.revision===undefined ? -1 : info.revision
         generation=newGeneration
         var newlyReady=!hasDb && !!info.exists
@@ -336,11 +339,19 @@ ApplicationWindow {
         }
         if(changed || replaced || manual || newlyReady){
             loadSummary()
-            if(mode==="overview" || mode==="changes" || mode==="tree" || mode==="search" || mode==="sizes" || mode==="errors") {
+            if(!outside && (mode==="overview" || mode==="changes" || mode==="tree" || mode==="search" || mode==="sizes" || mode==="errors")) {
                 liveReload=true
-            } else if(listing) stale=true
+            } else if(!outside && listing) stale=true
         }
         reloadWhenReady()
+    }
+    function affectsFolder(paths, folder) {
+        function key(s) { return String(s).replace(/\\/g,"/").replace(/\/+$/,"").toLowerCase()+"/" }
+        var base=key(folder)
+        return !paths || !paths.length || paths.some(function(p) {
+            var target=key(p)
+            return target.startsWith(base) || base.startsWith(target)
+        })
     }
     function observeFiles(v) {
         if(v.index_updated===undefined && !v.refresh_recommended)return

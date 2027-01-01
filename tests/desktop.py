@@ -62,6 +62,7 @@ def exercise(cli,gui,base,screenshots):
         {'click':'nav-tree'},
         {'until':'mode==="tree" && !busy && rows.length===1','click':'result-0','double':True},
         {'until':'!busy && rows.length===2 && pathText.length>0','click':'result-1'},
+        {'assert':'!affectsFolder(["C:/AB/test"],"c:/A") && affectsFolder(["C:/a/Sub"],"c:/A") && affectsFolder(["c:/a"],"c:/a/Sub")'},
         {'key':'Ctrl+C'},
         {'assert':'fileClipboard.paths.length===1 && !fileClipboard.cut','click':'result-0','double':True},
         {'until':'!busy && pathText.endsWith("Архив")','click':'file-paste'},

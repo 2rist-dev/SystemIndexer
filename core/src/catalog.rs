@@ -82,10 +82,21 @@ pub fn rebuild(db: &Connection) -> R<()> {
     rebuild_timed(db, |_, _| {})
 }
 
+/// SQLite appends the rowid (entries.id) to secondary index keys. The
+/// directory order therefore has a stable final tie-breaker for free.
+/// Keep the parent prefix for lookups and recursive joins on old clients.
+pub(crate) fn children_index(db: &Connection) -> R<()> {
+    db.execute_batch("CREATE INDEX IF NOT EXISTS si_children ON entries(parent,(kind=1) DESC,name COLLATE NOCASE)")?;
+    let old:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='parent_idx' AND sql='CREATE INDEX parent_idx ON entries(parent)')", [], |r| r.get(0))?;
+    if old {
+        db.execute_batch("DROP INDEX parent_idx")?;
+    }
+    Ok(())
+}
+
 pub fn rebuild_timed(db: &Connection, mut report: impl FnMut(&str, u64)) -> R<()> {
     let phase = Instant::now();
-    db.execute_batch("CREATE INDEX IF NOT EXISTS parent_idx ON entries(parent);
-        CREATE INDEX IF NOT EXISTS identity_idx ON entries(volume,file_id) WHERE file_id IS NOT NULL;")?;
+    db.execute_batch("CREATE INDEX IF NOT EXISTS identity_idx ON entries(volume,file_id) WHERE file_id IS NOT NULL;")?;
     report("indexes", phase.elapsed().as_millis() as u64);
     let phase = Instant::now();
     totals(db)?;
@@ -106,6 +117,7 @@ pub fn rebuild_timed(db: &Connection, mut report: impl FnMut(&str, u64)) -> R<()
         CREATE INDEX IF NOT EXISTS file_size_idx ON entries(bytes,id) WHERE kind=0;
         CREATE INDEX IF NOT EXISTS si_modified_idx ON entries(coalesce(mtime,-1),id);
         CREATE INDEX IF NOT EXISTS name_idx ON entries(name COLLATE NOCASE);")?;
+    children_index(db)?;
     report("search", phase.elapsed().as_millis() as u64);
     let phase = Instant::now();
     db.execute_batch(STATS)?;

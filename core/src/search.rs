@@ -24,6 +24,9 @@ pub struct Paths {
 }
 impl Paths {
     pub fn path(&mut self, c: &Connection, id: i64) -> R<String> {
+        if let Some(cached) = self.cache.get(&id) {
+            return Ok(cached.clone());
+        }
         let mut base = String::new();
         let mut next = Some(id);
         let mut seen = HashSet::new();
@@ -44,9 +47,10 @@ impl Paths {
         }
         for (i, part) in parts.into_iter().rev() {
             base = join(&base, &part);
-            if self.cache.len() < 16384 {
-                self.cache.insert(i, base.clone());
+            if self.cache.len() >= 16384 {
+                self.cache.clear();
             }
+            self.cache.insert(i, base.clone());
         }
         Ok(base)
     }

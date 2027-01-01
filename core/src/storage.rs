@@ -205,6 +205,17 @@ pub(crate) fn backup_path(db: &Path, why: &str) -> R<PathBuf> {
 pub fn prepare(c: &mut Connection, db: &Path) -> R<bool> {
     let v = validate(c)?;
     if v == VERSION {
+        // Compatible with v3 readers. Build once, inside the writer's lease,
+        // and keep the old ordering index on cancellation or disk-full.
+        if !c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='index' AND name='si_children')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )? {
+            let tx = c.transaction()?;
+            catalog::children_index(&tx)?;
+            tx.commit()?;
+        }
         return Ok(false);
     }
     backup(c, db, "before-upgrade")?;
