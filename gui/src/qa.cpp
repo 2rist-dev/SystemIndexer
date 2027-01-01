@@ -34,6 +34,7 @@ class Runner:public QObject {
     QJsonArray steps;
     int index=0;
     QElapsedTimer waiting;
+    QElapsedTimer measure;
     QFile log;
 public:
     Runner(QQuickWindow *w, const QString &path): QObject(w),window(w),dir(path),log(dir.filePath("events.log")) {
@@ -65,7 +66,7 @@ public:
             const auto condition=action["until"].toString();
             if(!evaluate(condition).toBool()){
                 if(waiting.elapsed()>action.value("timeout").toInt(16000)){fail("timeout "+condition);return;}
-                next(75);return;
+                next(action.value("poll").toInt(75));return;
             }
         }
         if(action.contains("size")){
@@ -89,7 +90,13 @@ public:
             event.setCommitString(action["text"].toString());
             QGuiApplication::sendEvent(target,&event);
         }
+        if(action.contains("startMeasure")) measure.start();
         if(action.contains("eval")) evaluate(action["eval"].toString());
+        if(action.contains("endMeasure")){
+            if(!measure.isValid() || window->grabWindow().isNull()){fail("measure render");return;}
+            report("MEASURE "+action["endMeasure"].toString()+" "+QString::number(measure.nsecsElapsed()/1000000.0,'f',3));
+            measure.invalidate();
+        }
         if(action.contains("assert")&&!evaluate(action["assert"].toString()).toBool()){fail(action["assert"].toString());return;}
         if(action.contains("image")){
             const auto img=window->grabWindow();

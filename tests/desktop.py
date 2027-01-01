@@ -42,6 +42,7 @@ def qt(gui, data, steps, screenshots=None, on_start=None):
             screenshots.mkdir(exist_ok=True,parents=True)
             for image in session.glob('*.png'):
                 shutil.copyfile(image,screenshots/image.name)
+        return events
     finally:
         if proc.poll() is None:
             proc.kill()
