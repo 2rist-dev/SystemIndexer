@@ -478,7 +478,7 @@ fn apply_jobs(
             workers
         };
         batch.stats.workers = workers;
-        let readers = Readers::new(workers, exclusions);
+        let readers = Readers::new(workers, exclusions, tx, &batch.stats.profile)?;
         batch.process(&readers)?;
     }
     let changed = batch.stats.changed + batch.stats.removed > 0
@@ -611,7 +611,7 @@ pub(crate) fn refresh_notifications(
         .filter(|path| matches!(refresh.scope.root(path), Ok(Some(_))))
         .cloned()
         .collect();
-    refresh_selected(refresh, &ready, control, start).map(Some)
+    refresh_selected(refresh, &ready, control, start, false).map(Some)
 }
 
 pub(crate) fn refresh_scoped(
@@ -627,7 +627,16 @@ pub(crate) fn refresh_scoped(
     let Some(refresh) = FolderRefresh::open(db, control, target)? else {
         return Ok(None);
     };
-    refresh_selected(refresh, folders, control, start).map(Some)
+    refresh_selected(refresh, folders, control, start, false).map(Some)
+}
+
+/// Reconcile exactly one existing indexed directory and its descendants.
+/// Never broaden a vanished directory to its parent or consume volume USN.
+pub fn refresh_subtree(db: &Path, folder: &Path, control: &Control) -> R<Stats> {
+    let start = Instant::now();
+    let pass =
+        FolderRefresh::open(db, control, None)?.ok_or("База занята. Повторите сверку позже.")?;
+    refresh_selected(pass, &[folder.to_owned()], control, start, true)
 }
 
 fn refresh_selected(
@@ -635,6 +644,7 @@ fn refresh_selected(
     folders: &[PathBuf],
     control: &Control,
     start: Instant,
+    subtree: bool,
 ) -> R<Stats> {
     let mut stats = Stats {
         phase: "refresh".into(),
@@ -652,6 +662,9 @@ fn refresh_selected(
         // Directory trees can be created, replaced or removed faster than we
         // consume events. Start at the closest *existing* indexed ancestor.
         for path in folder.ancestors() {
+            if subtree && path != folder {
+                break;
+            }
             let key = crate::paths::key(&path.to_string_lossy());
             let (id, existing) = if key == root.key {
                 (root.id, PathBuf::from(&root.path))
@@ -692,14 +705,34 @@ fn refresh_selected(
                     id,
                     volume: root.volume,
                     path: existing,
-                    recursive: false,
+                    recursive: subtree,
                 });
             }
             break;
         }
     }
+    if subtree && jobs.is_empty() {
+        return Err("Выберите существующую папку из индекса. Для изменившегося пути сверьте родительскую папку.".into());
+    }
+    let root_scan = if subtree {
+        refresh
+            .scope
+            .roots
+            .iter()
+            .find(|r| r.id == jobs[0].id)
+            .map(|r| r.volume)
+    } else {
+        None
+    };
     let updated: HashSet<i64> = jobs.iter().map(|j| j.volume).collect();
-    let workers = jobs.len().clamp(1, 6);
+    let workers = if subtree {
+        stats.full = 1;
+        let (profile, n) = Settings::default().tuning(&[jobs[0].path.display().to_string()]);
+        stats.profile = profile;
+        n
+    } else {
+        jobs.len().clamp(1, 6)
+    };
     apply_jobs(
         &tx,
         jobs,
@@ -717,6 +750,10 @@ fn refresh_selected(
                 [v],
             )?;
         }
+    }
+    if let Some(v) = root_scan.filter(|_| stats.errors == 0) {
+        tx.execute("INSERT INTO si_root_checks(volume,checked_at,method) VALUES(?,unixepoch(),'directory')
+            ON CONFLICT(volume) DO UPDATE SET checked_at=excluded.checked_at,method=excluded.method",[v])?;
     }
     control.checkpoint()?;
     tx.commit()?;
@@ -844,7 +881,7 @@ pub(crate) fn retry_pending(db: &Path, control: &Control) -> R<bool> {
         };
     };
     let folders: Vec<_> = folders.into_iter().collect();
-    let stats = refresh_selected(refresh, &folders, control, start)?;
+    let stats = refresh_selected(refresh, &folders, control, start, false)?;
     if stats.errors != 0 {
         return Err("Не удалось прочитать изменённую папку.".into());
     }
@@ -903,8 +940,17 @@ pub(crate) fn reconcile(
     if !settings.rules.is_empty() && settings.rules != rules {
         return Err("Изменены исключения. Нужна новая индексация.".into());
     }
-    let exclusions = Exclusions::new(db, &rules, settings.target.as_deref())?;
     let tx = c.transaction()?;
+    #[cfg(windows)]
+    let moved = crate::roots::device::reconnect(&tx)?;
+    #[cfg(not(windows))]
+    let moved = HashSet::<i64>::new();
+    let rules = if moved.is_empty() {
+        rules
+    } else {
+        tx.query_row("SELECT rules FROM scan_config", [], |r| r.get(0))?
+    };
+    let exclusions = Exclusions::new(db, &rules, settings.target.as_deref())?;
     let meta = crate::search::generation(&tx)?;
     if memory.revision.as_ref() != Some(&meta) {
         memory.seen.clear()
@@ -944,6 +990,7 @@ pub(crate) fn reconcile(
         }
         let captured = journal::query(&root);
         let previous = memory.seen.get(&v).copied().or(journal::saved(&tx, v)?);
+        let force = force || moved.contains(&v);
         let plan = match (captured, previous, identity.as_deref()) {
             (Some((end, first)), Some(start), Some(fid)) if !force => {
                 journal::plan(&tx, v, &root, fid, start, end, first).unwrap_or(Plan::Full)

@@ -132,6 +132,7 @@ fn dispatch(watcher: &Watcher, action: &str, config: &str) -> R<()> {
         "scan" => Task::Scan,
         "resume" => Task::Resume,
         "refresh" => Task::Refresh,
+        "subtree" => Task::Subtree,
         "full" => Task::Full,
         _ => return watcher.control(action),
     };

@@ -221,6 +221,7 @@ fn protect(db: &Path, path: &Path) -> R<()> {
         return Err("Нельзя изменить корень диска, рабочую базу или её родительскую папку".into());
     }
     let c = system_indexer::storage::read(db)?;
+    system_indexer::roots::check_path(&c, path)?;
     if c.query_row(
         "SELECT EXISTS(SELECT 1 FROM volumes WHERE root=? COLLATE NOCASE)",
         [path.to_string_lossy()],
@@ -235,6 +236,7 @@ fn perform(db: &Path, value: &Value, folders: &mut HashSet<PathBuf>) -> R<Value>
     match op {
         "paste" => {
             let destination = absolute(value, "destination")?;
+            system_indexer::roots::check_path(&system_indexer::storage::read(db)?, &destination)?;
             ensure_existing(&destination)?;
             let cut = value["cut"].as_bool().unwrap_or(false);
             let sources = value["sources"]
@@ -300,6 +302,7 @@ fn perform(db: &Path, value: &Value, folders: &mut HashSet<PathBuf>) -> R<Value>
         }
         "mkdir" => {
             let destination = absolute(value, "destination")?;
+            system_indexer::roots::check_path(&system_indexer::storage::read(db)?, &destination)?;
             ensure_existing(&destination)?;
             if !destination.is_dir() {
                 return Err("Назначение должно быть папкой".into());

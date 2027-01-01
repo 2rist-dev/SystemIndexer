@@ -167,6 +167,12 @@ Item {
             }
             Item {Layout.fillWidth:true}
             FlatButton {
+                objectName:"folder-sync";glyph:"refresh";visible:pane.tree && !!pane.app.pathText
+                enabled:!pane.app.indexBusy && !pane.app.fileBusy
+                hint:"Сверить эту папку и всё её содержимое с диском"
+                onClicked:pane.app.checkFolder(pane.app.pathText)
+            }
+            FlatButton {
                 objectName:"map-toggle"
                 visible:pane.tree
                 enabled:!pane.scope

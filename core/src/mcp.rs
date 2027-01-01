@@ -71,8 +71,8 @@ pub fn tools(full: bool) -> Vec<Value> {
             tool("execute_sql","Full write access to the configured SQLite DB. One DML or DDL statement per atomic transaction. dry_run rolls it back. backup creates a separate copy first. A full filesystem scan replaces the file index.",
                 json!({"sql":command,"params":parameters,"dry_run":{"type":"boolean"},"backup":{"type":"boolean"},"limit":limit}),&["sql"],true,true),
             tool("backup_database","Save a consistent, timestamped SQLite snapshot next to this index.",json!({"include_volumes":{"type":"boolean"}}),&[],true,false),
-            tool("refresh_index","Queue a background update of the indexed roots. Set full=true to recheck all directories. Poll index_status for progress.",
-                json!({"full":{"type":"boolean","default":false}}),&[],true,true),
+            tool("refresh_index","Queue a background update. Use path to recursively recheck one indexed folder or volume without advancing the USN cursor. Otherwise set full=true to check all directories. Poll index_status for progress.",
+                json!({"full":{"type":"boolean","default":false},"path":{"type":"string","minLength":1,"maxLength":32767}}),&[],true,true),
             tool("refresh_paths","Reconcile the parent folders of up to 200 changed paths and commit before returning. Include both old and new paths for moves. Does not advance the NTFS journal. Use start_job for large directory trees.",
                 json!({"paths":{"type":"array","minItems":1,"maxItems":200,"items":{"type":"string","minLength":1,"maxLength":32767}}}),&["paths"],true,false),
             tool("control_refresh","Pause, resume or cancel the current update started in this server.",
@@ -490,10 +490,13 @@ impl Session {
                 return Ok(result);
             }
             "refresh_index" if self.full => {
-                self.watcher.as_ref().unwrap().request(Request::refresh(
-                    Settings::default(),
-                    args["full"].as_bool().unwrap_or(false),
-                ))?;
+                let mut request =
+                    Request::refresh(Settings::default(), args["full"].as_bool().unwrap_or(false));
+                if let Some(path) = args["path"].as_str() {
+                    request.task = crate::monitor::Task::Subtree;
+                    request.roots = vec![path.to_owned()];
+                }
+                self.watcher.as_ref().unwrap().request(request)?;
                 return Ok(json!({"queued":true,"poll":"index_status"}));
             }
             "control_refresh" if self.full => {
@@ -526,7 +529,7 @@ impl Session {
             "get_entry" => search::entry(&c, target(&c, args)?.ok_or("Specify id or path")?),
             "list_directory" => search::directory(&c, target(&c, args)?, offset, limit),
             "index_status" => {
-                let mut status = crate::roots::status(&c,&self.path)?;
+                let mut status = crate::roots::status(&c, &self.path)?;
                 status["generation"] = json!(search::generation(&c)?);
                 status["layout"] = json!(if storage::exists(&c, "si_generation")? {
                     "per-volume"

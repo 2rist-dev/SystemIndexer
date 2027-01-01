@@ -122,6 +122,8 @@ pub fn rebuild_timed(db: &Connection, mut report: impl FnMut(&str, u64)) -> R<()
     let phase = Instant::now();
     db.execute_batch(STATS)?;
     db.execute_batch(LIVE)?;
+    #[cfg(windows)]
+    crate::roots::device::remember(db)?;
     report("statistics", phase.elapsed().as_millis() as u64);
     Ok(())
 }

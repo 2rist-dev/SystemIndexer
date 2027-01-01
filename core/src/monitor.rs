@@ -31,6 +31,7 @@ pub fn checkpoint(db: &Path) -> PathBuf {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Task {
     Refresh,
+    Subtree,
     Full,
     Scan,
     Resume,
@@ -718,6 +719,7 @@ fn run(
             s.task = match req.task {
                 Task::Full => "full",
                 Task::Refresh => "refresh",
+                Task::Subtree => "subtree",
                 Task::Scan => "scan",
                 Task::Resume => "resume",
             }
@@ -725,6 +727,10 @@ fn run(
             s.cancelled = false;
         }
         let result = match req.task {
+            Task::Subtree => match req.roots.as_slice() {
+                [root] => sync::refresh_subtree(&db, Path::new(root), &control),
+                _ => Err("Укажите одну папку для сверки".into()),
+            },
             Task::Scan | Task::Resume => rebuild_online(
                 &db,
                 &req,

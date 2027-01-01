@@ -202,6 +202,17 @@ pub mod win {
             ok != 0 && elevated.TokenIsElevated != 0
         }
     }
+    /// IOCTL_STORAGE_GET_DEVICE_NUMBER reports the same device for different
+    /// partitions on one disk. It is only a scheduling hint for this run.
+    pub(crate) fn disk_number(root: &str) -> Option<u32> {
+        let drive = root.get(..2).filter(|s| s.ends_with(':'))?;
+        let device = device(drive)?;
+        let h = open(Path::new(&device), 0, 0).ok()?;
+        let mut info = [0u8; 12];
+        let n = ioctl(&h, 0x2d1080, &mut [], &mut info).ok()?;
+        (n >= 12 && u32at(&info, 0) == 7).then(|| u32at(&info, 4))
+    }
+
     pub fn media(root: &str) -> Option<&'static str> {
         let root = root
             .strip_prefix(r"\\?\")

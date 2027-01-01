@@ -76,6 +76,7 @@ impl Settings {
             self.profile.as_str()
         };
         let limit = match profile {
+            "hdd" if self.profile == "auto" => 2 * roots.len().max(1),
             "hdd" => 2,
             "network" => 4,
             "manual" => 64,
@@ -247,6 +248,57 @@ pub(crate) struct Readers {
     stopping: Arc<AtomicBool>,
     pub width: usize,
 }
+
+type Gate = (Sender<()>, Receiver<()>);
+struct Permit<'a>(&'a Gate);
+impl Drop for Permit<'_> {
+    fn drop(&mut self) {
+        let _ = self.0 .1.try_recv();
+    }
+}
+
+fn device_limits(
+    c: &Connection,
+    profile: &str,
+    n: usize,
+) -> R<std::collections::HashMap<i64, Gate>> {
+    use std::collections::HashMap;
+    let mut limits = HashMap::new();
+    if n <= 2 || !matches!(profile, "mixed" | "hdd" | "network") {
+        return Ok(limits);
+    }
+    let mut groups = HashMap::new();
+    let mut q = c.prepare("SELECT id,root FROM volumes")?;
+    for row in q.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))? {
+        let (v, path) = row?;
+        let media = if profile == "mixed" {
+            crate::ntfs::profile(&path)
+        } else {
+            profile
+        };
+        let limit = match media {
+            "hdd" => 2,
+            "network" => 4,
+            _ => continue,
+        };
+        if n <= limit {
+            continue;
+        }
+        #[cfg(windows)]
+        let drive = crate::ntfs::win::disk_number(&path).map(|d| format!("disk-{d}"));
+        #[cfg(not(windows))]
+        let drive = None::<String>;
+        let device = drive.unwrap_or_else(|| {
+            path.split(['\\', '/'])
+                .find(|s| !s.is_empty())
+                .unwrap_or(&path)
+                .to_lowercase()
+        });
+        let gate = groups.entry(device).or_insert_with(|| bounded::<()>(limit));
+        limits.insert(v, gate.clone());
+    }
+    Ok(limits)
+}
 impl Drop for Readers {
     fn drop(&mut self) {
         self.stopping.store(true, Ordering::Release);
@@ -265,8 +317,9 @@ impl Drop for Readers {
     }
 }
 impl Readers {
-    pub fn new(n: usize, exclusions: Exclusions) -> Self {
+    pub fn new(n: usize, exclusions: Exclusions, c: &Connection, profile: &str) -> R<Self> {
         let n = n.clamp(1, 64);
+        let limits = Arc::new(device_limits(c, profile, n)?);
         let width = (n * 4).min(128);
         let (tx, requests) = bounded::<Job>(width);
         let (results, rx) = bounded(width);
@@ -278,8 +331,20 @@ impl Readers {
             let output = results.clone();
             let rules = exclusions.clone();
             let stop = stopping.clone();
+            let devices = limits.clone();
             workers.push(thread::spawn(move || {
                 while let Ok(job) = rx.recv() {
+                    if stop.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let _permit = if let Some(gate) = devices.get(&job.volume) {
+                        if gate.0.send(()).is_err() {
+                            break;
+                        }
+                        Some(Permit(gate))
+                    } else {
+                        None
+                    };
                     if stop.load(Ordering::Acquire) {
                         break;
                     }
@@ -318,13 +383,13 @@ impl Readers {
                 }
             }));
         }
-        Self {
+        Ok(Self {
             input: Some(tx),
             output: Some(rx),
             workers,
             stopping,
             width,
-        }
+        })
     }
     pub fn send(&self, job: Job) -> R<()> {
         self.input.as_ref().unwrap().send(job)?;
@@ -505,7 +570,7 @@ fn run(
     if settings.engine == "mft" || (settings.engine == "auto" && crate::ntfs::win::elevated()) {
         crate::mft::try_volumes(c, &exclusions, settings, control, &mut stats, start)?;
     }
-    let readers = Readers::new(stats.workers, exclusions);
+    let readers = Readers::new(stats.workers, exclusions, c, &stats.profile)?;
     let mut last = Instant::now();
     let mut cursor = 0i64;
     let mut pending = 0usize;

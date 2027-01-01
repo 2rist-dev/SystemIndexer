@@ -335,6 +335,16 @@ ApplicationWindow {
         return true
     }
     function stopCountdown() { firstRunSeconds=0;prefs.firstSetup=false }
+    function checkFolder(folder) {
+        if(!folder || !hasDb || fileBusy)return
+        var args=JSON.parse(settingsData())
+        args.roots=folder
+        var error=backend.control("subtree",JSON.stringify(args))
+        if(error){tell(error);return}
+        indexError=""
+        updateState()
+        tell("Сверяем папку и её содержимое")
+    }
     function runIndex(action) {
         stopCountdown()
         if(action==="scan" && !roots.trim()) {indexError="Выберите диск или добавьте папку.";return}

@@ -224,6 +224,10 @@ Flickable {
                                    (modelData.pending?"   ·   В очереди  "+modelData.pending:"")}
                         Hint {visible:!!text;color:pane.app.warn;text:modelData.delay_reason||""}
                     }
+                    FlatButton {objectName:"root-sync-"+modelData.volume;glyph:"refresh"
+                        text:pane.shortView?"":"Сверить";hint:"Сверить только этот диск или папку"
+                        enabled:!pane.active && !pane.app.fileBusy && ["unavailable","replaced"].indexOf(modelData.volume_state)<0
+                        onClicked:pane.app.checkFolder(modelData.path)}
                 }
             }
         }

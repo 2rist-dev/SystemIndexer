@@ -245,13 +245,16 @@ pub(crate) fn perform(db: &Path, full: bool, name: &str, args: &Value, ctl: &Con
     match name {
         "refresh_paths" if full => return crate::mcp::refresh_paths(db, args, ctl),
         "refresh_index" if full => {
+            if let Some(path) = args["path"].as_str() {
+                return Ok(sync::refresh_subtree(db, std::path::Path::new(path), ctl)?.value());
+            }
             return Ok(sync::refresh(
                 db,
                 &Settings::default(),
                 args["full"].as_bool().unwrap_or(false),
                 ctl,
             )?
-            .value())
+            .value());
         }
         "maintain_database" if full => return crate::mcp::maintain_database(db, args, ctl),
         "backup_database" if full => {

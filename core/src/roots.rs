@@ -3,6 +3,35 @@ use crate::{paths, search, storage, R};
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::{json, Value};
 use std::{fs, path::Path};
+#[cfg(windows)]
+pub(crate) mod device;
+
+/// Guard pending user actions against a letter now occupied by another
+/// device. External clipboard sources need not be in the catalog.
+pub fn check_path(c: &Connection, path: &Path) -> R<()> {
+    let k = paths::key(&path.to_string_lossy());
+    let mut q = c.prepare("SELECT id,root FROM volumes")?;
+    for r in q.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))? {
+        let (id, root) = r?;
+        if paths::inside(&k, &paths::key(&root)) {
+            match search::volume_state(c, id)? {
+                "unavailable" | "replaced" => {
+                    return Err("Диск отключён или заменён. Сверьте индекс перед операцией.".into())
+                }
+                _ => return Ok(()),
+            }
+        }
+    }
+    if storage::exists(c, "si_previous_roots")? {
+        let mut q = c.prepare("SELECT path FROM si_previous_roots")?;
+        for old in q.query_map([], |r| r.get::<_, String>(0))? {
+            if paths::inside(&k, &old?) {
+                return Err("Буква тома изменилась. Выберите объект заново.".into());
+            }
+        }
+    }
+    Ok(())
+}
 
 /// A queued move belongs to both affected roots, once each. Count only
 /// complete requests and report a lower bound on a very large queue.
