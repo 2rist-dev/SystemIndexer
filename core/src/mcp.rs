@@ -526,8 +526,7 @@ impl Session {
             "get_entry" => search::entry(&c, target(&c, args)?.ok_or("Specify id or path")?),
             "list_directory" => search::directory(&c, target(&c, args)?, offset, limit),
             "index_status" => {
-                let mut status = search::status(&c)?;
-                search::annotate_volumes(&c, &mut status)?;
+                let mut status = crate::roots::status(&c,&self.path)?;
                 status["generation"] = json!(search::generation(&c)?);
                 status["layout"] = json!(if storage::exists(&c, "si_generation")? {
                     "per-volume"

@@ -8,6 +8,10 @@ import SystemIndexer
 
 ApplicationWindow {
     id: win
+    objectName: "system-indexer-main"
+    property bool trayReady: false
+    property bool exiting: false
+    property int startupState: 0
     readonly property string versionText: backend.version()
     title: "SystemIndexer  ·  " + versionText
     width: 1240
@@ -75,6 +79,7 @@ ApplicationWindow {
         property int workers: 8
         property int batch: 8192
         property bool autoUpdate: true
+        property bool backgroundMode: false
         property int interval: 3
         property string sortKey: "name"
         property bool ascending: true
@@ -267,6 +272,11 @@ ApplicationWindow {
             roots=(!hasDb && !hasCheckpoint && prefs.savedRoots) ? prefs.savedRoots : info.roots.join("\n")
             exclusions=(!hasDb && !hasCheckpoint) ? prefs.exclusions : info.exclude
             ready=true
+            startupState=backend.background(0,autoEnabled)
+            if(prefs.backgroundMode) Qt.callLater(function() {
+                setTray(true)
+                if(trayReady && info.background && hasDb) win.hide()
+            })
             if(hasDb) {
                 loadSummary()
                 request(false)
@@ -283,6 +293,46 @@ ApplicationWindow {
         var e=backend.control("auto",settingsData())
         if(e) indexError=e
         else {indexError=""; updateState()}
+        if(trayReady)setTray(true)
+    }
+    function setTray(yes) {
+        trayReady=backend.background(yes?3:4,autoEnabled)===1
+        prefs.backgroundMode=trayReady
+        prefs.sync()
+        if(yes && !trayReady)trayAction("unavailable")
+    }
+    function setStartup(yes) {
+        var result=backend.background(yes?1:2,autoEnabled)
+        startupState=backend.background(0,autoEnabled)
+        if(result<0)tell(result===-2?"Автозапуск занят другой установкой":result===-3?
+                         "Путь слишком длинный для автозапуска":"Не удалось изменить автозапуск")
+    }
+    function trayAction(action) {
+        if(action==="toggle"){autoMode(!autoEnabled);return}
+        if(action==="exit" && !registry.writing && !cleaner.writing && !fileBusy) {
+            exiting=true
+            prefs.sync()
+            backend.background(4,false)
+            Qt.quit()
+            return
+        }
+        if(action==="unavailable") {
+            trayReady=false;prefs.backgroundMode=false
+            tell("Значок в области уведомлений недоступен. Окно останется открытым.")
+        }
+        if(action==="exit")tell("Дождитесь завершения текущей операции")
+        if(win.visibility===Window.Minimized)win.showNormal()
+        else win.show()
+        if(Qt.platform.pluginName!=="offscreen") {
+            win.raise()
+            win.requestActivate()
+        }
+    }
+    function hideToTray() {
+        if(!trayReady || exiting)return false
+        prefs.sync()
+        win.hide()
+        return true
     }
     function stopCountdown() { firstRunSeconds=0;prefs.firstSetup=false }
     function runIndex(action) {
@@ -716,6 +766,7 @@ ApplicationWindow {
     function openScan(){go("scan")}
     Component.onCompleted: setup()
     onClosing: function(close) {
+        if(hideToTray()){close.accepted=false;return}
         if(registry.writing){close.accepted=false;tell("Дождитесь сохранения параметра реестра");return}
         if(cleaner.writing || fileBusy){ close.accepted=false; tell("Дождитесь завершения файловой операции");return }
         prefs.sync()

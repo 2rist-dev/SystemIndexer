@@ -94,6 +94,22 @@ Flickable {
             description:pane.app.activity
             FlatButton {text:"Настроить";glyph:"scan";onClicked:pane.app.go("scan")}
         }
+        Rule {visible:pane.settings}
+        Line {
+            visible:pane.settings
+            label:"Оставлять в фоне"
+            description:"Закрытое окно можно вернуть через значок у часов. Там же доступны пауза и выход."
+            Toggle {objectName:"background-toggle";Accessible.name:"Оставлять в фоне";checked:pane.app.trayReady;onToggled:pane.app.setTray(checked)}
+        }
+        Rule {visible:pane.settings}
+        Line {
+            visible:pane.settings
+            label:"Запуск при входе в Windows"
+            description:pane.app.startupState===-2 ? "Автозапуск уже занимает другая установка." :
+                pane.app.trayReady ? "При наличии индекса приложение запустится в фоне." : "При входе откроется окно приложения."
+            Toggle {objectName:"startup-toggle";Accessible.name:"Запуск при входе в Windows";enabled:pane.app.startupState>=0
+                checked:pane.app.startupState===1;onToggled:pane.app.setStartup(checked)}
+        }
         Line {
             visible:pane.diagnostics
             label:"База SQLite"

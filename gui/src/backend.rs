@@ -44,6 +44,8 @@ mod ffi {
         #[qinvokable]
         fn memory(self: Pin<&mut Backend>, trim: bool) -> f64;
         #[qinvokable]
+        fn background(self: Pin<&mut Backend>, action: i32, watching: bool) -> i32;
+        #[qinvokable]
         fn log(self: Pin<&mut Backend>, message: QString);
         #[qinvokable]
         #[cxx_name = "openNative"]
@@ -255,7 +257,8 @@ fn init(state: &mut BackendRust, config: &str) -> R<Value> {
     let elevated = false;
     Ok(
         json!({"database":db,"exists":db.is_file(),"checkpoint":checkpoint.is_file(),
-        "drives":drives,"roots":roots,"exclude":rules,"exe":exe,"data":dir,"elevated":elevated}),
+        "drives":drives,"roots":roots,"exclude":rules,"exe":exe,"data":dir,"elevated":elevated,
+        "background":std::env::args_os().any(|a| a == "--background")}),
     )
 }
 
@@ -303,6 +306,13 @@ fn response(result: R<Value>) -> QString {
 }
 
 impl ffi::Backend {
+    fn background(self: Pin<&mut Self>, action: i32, watching: bool) -> i32 {
+        extern "C" {
+            fn si_background(action: i32, watching: bool) -> i32;
+        }
+        // Only invoked by the Qt GUI thread. No borrowed data crosses FFI.
+        unsafe { si_background(action, watching) }
+    }
     fn memory(self: Pin<&mut Self>, trim: bool) -> f64 {
         extern "C" {
             fn si_working_set(trim: bool) -> u64;

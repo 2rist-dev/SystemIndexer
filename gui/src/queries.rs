@@ -77,7 +77,7 @@ pub fn run(
         serde_json::from_str(term)?
     };
     match mode {
-        "overview" | "summary" => search::status(&db),
+        "overview" | "summary" => system_indexer::roots::status(&db, path),
         "search" => {
             let f = Filter::parse(&db, &args)?;
             search::find(&db, &f, offset, limit)

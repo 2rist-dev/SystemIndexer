@@ -672,7 +672,10 @@ pub(crate) fn finish(
     stats.bytes = bytes;
     let phase = Instant::now();
     control.checkpoint()?;
-    tx.execute_batch("DROP TABLE scan_dirs;UPDATE index_meta SET checked_at=unixepoch();UPDATE scan_state SET status='complete';")?;
+    tx.execute_batch("DROP TABLE scan_dirs;UPDATE index_meta SET checked_at=unixepoch();
+        INSERT OR REPLACE INTO si_root_checks(volume,checked_at,method)
+        SELECT id,unixepoch(),'scan' FROM volumes WHERE NOT EXISTS(SELECT 1 FROM errors WHERE volume=volumes.id);
+        UPDATE scan_state SET status='complete';")?;
     tx.commit()?;
     stats
         .timings

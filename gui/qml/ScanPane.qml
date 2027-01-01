@@ -203,6 +203,31 @@ Flickable {
             text:visible?"Чтение по папкам. "+pane.stats.fallback.join(" · "):""
         }
         Hint {visible:!!pane.app.state.external;text:"Автообновление уже выполняет другой экземпляр SystemIndexer."}
+        Timer {running:pane.visible && pane.app.hasDb; interval:3000; repeat:true
+            onTriggered:if(!pane.app.summaryBusy)pane.app.loadSummary()}
+        Repeater {
+            model:pane.visible?(pane.app.summary.rows||[]):[]
+            delegate:Rectangle {
+                required property var modelData
+                Layout.fillWidth:true; implicitHeight:driveInfo.implicitHeight+20
+                radius:8;color:pane.app.control
+                RowLayout {
+                    id:driveInfo
+                    anchors {left:parent.left;right:parent.right;verticalCenter:parent.verticalCenter;margins:14}
+                    spacing:12
+                    Rectangle {width:8;height:8;radius:4;color:modelData.delay_reason?pane.app.warn:pane.app.accent}
+                    ColumnLayout {
+                        Layout.fillWidth:true;Layout.minimumWidth:0;spacing:3
+                        UiText {text:modelData.path;Layout.fillWidth:true;elide:Text.ElideMiddle;font.weight:Font.DemiBold}
+                        Hint {text:(modelData.checked_at?"Сверка  "+pane.app.when(modelData.checked_at,"dd.MM  HH:mm:ss"):"Полная сверка ещё не подтверждена")+
+                                   (modelData.updated_at?"   ·   Изменения  "+pane.app.when(modelData.updated_at,"dd.MM  HH:mm:ss"):"")+
+                                   (modelData.pending?"   ·   В очереди  "+modelData.pending:"")}
+                        Hint {visible:!!text;color:pane.app.warn;text:modelData.delay_reason||""}
+                    }
+                }
+            }
+        }
+        Hint {visible:!!pane.app.summary.queue_partial;text:"Очередь прочитана частично. Указано минимальное число запросов.";color:pane.app.warn}
         Divider{}
         RowLayout {
             Layout.fillWidth:true

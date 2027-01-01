@@ -698,6 +698,7 @@ fn refresh_selected(
             break;
         }
     }
+    let updated: HashSet<i64> = jobs.iter().map(|j| j.volume).collect();
     let workers = jobs.len().clamp(1, 6);
     apply_jobs(
         &tx,
@@ -708,6 +709,15 @@ fn refresh_selected(
         control,
         start,
     )?;
+    if stats.errors == 0 && (stats.changed > 0 || stats.removed > 0) {
+        for v in updated {
+            tx.execute(
+                "INSERT INTO si_root_checks(volume,updated_at) VALUES(?,unixepoch())
+                ON CONFLICT(volume) DO UPDATE SET updated_at=excluded.updated_at",
+                [v],
+            )?;
+        }
+    }
     control.checkpoint()?;
     tx.commit()?;
     stats.current.clear();
@@ -906,6 +916,7 @@ pub(crate) fn reconcile(
         stats.parts = tx.query_row("SELECT count(*) FROM si_parts", [], |r| r.get(0))?;
     }
     let mut positions = BTreeMap::new();
+    let mut checked = Vec::new();
     let mut inaccessible = 0u64;
     let (profile, workers) =
         settings.tuning(&roots.iter().map(|v| v.1.clone()).collect::<Vec<_>>());
@@ -941,6 +952,14 @@ pub(crate) fn reconcile(
             _ => Plan::Full,
         };
         positions.insert(v, captured.map(|(cur, _)| cur));
+        checked.push((
+            v,
+            if matches!(&plan, Plan::Full) {
+                "directory"
+            } else {
+                "usn"
+            },
+        ));
         match plan {
             Plan::Full => {
                 stats.full += 1;
@@ -985,6 +1004,11 @@ pub(crate) fn reconcile(
     if changed || stats.full > 0 || flush {
         for (&v, &pos) in &positions {
             journal::store(&tx, v, pos)?;
+        }
+        for (v, method) in checked {
+            tx.execute("INSERT INTO si_root_checks(volume,checked_at,method)
+                SELECT ?1,unixepoch(),?2 WHERE NOT EXISTS(SELECT 1 FROM errors WHERE volume=?1)
+                ON CONFLICT(volume) DO UPDATE SET checked_at=excluded.checked_at, method=excluded.method",params![v,method])?;
         }
         tx.execute(
             "UPDATE index_meta SET checked_at=unixepoch() WHERE singleton=1",

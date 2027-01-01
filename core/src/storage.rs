@@ -205,6 +205,9 @@ pub(crate) fn backup_path(db: &Path, why: &str) -> R<PathBuf> {
 pub fn prepare(c: &mut Connection, db: &Path) -> R<bool> {
     let v = validate(c)?;
     if v == VERSION {
+        if !exists(c, "si_root_checks")? {
+            c.execute_batch("CREATE TABLE IF NOT EXISTS si_root_checks(volume INTEGER PRIMARY KEY,checked_at INTEGER,updated_at INTEGER,method TEXT)")?;
+        }
         // Compatible with v3 readers. Build once, inside the writer's lease,
         // and keep the old ordering index on cancellation or disk-full.
         if !c.query_row(

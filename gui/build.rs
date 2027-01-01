@@ -3,6 +3,7 @@ use std::{env, path::PathBuf, process::Command};
 fn main() {
     println!("cargo:rerun-if-changed=src/qt_logger.cpp");
     println!("cargo:rerun-if-changed=src/qa.cpp");
+    println!("cargo:rerun-if-changed=src/tray.cpp");
     println!("cargo:rerun-if-env-changed=QMAKE");
     println!("cargo:rerun-if-changed=assets/app.ico");
     println!("cargo:rerun-if-changed=qml");
@@ -22,15 +23,19 @@ fn main() {
         .flag_if_supported("/utf-8")
         .flag_if_supported("/EHsc")
         .include(&headers)
-        .file("src/qt_logger.cpp");
+        .file("src/qt_logger.cpp")
+        .file("src/tray.cpp");
     for m in ["QtCore", "QtGui", "QtQml", "QtQuick", "QtTest"] {
         cpp.include(headers.join(m));
     }
     if qa {
+        cpp.define("SI_QA", None);
         cpp.file("src/qa.cpp");
     }
     cpp.compile("si_qt_logger");
     if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        println!("cargo:rustc-link-lib=shell32");
+        println!("cargo:rustc-link-lib=user32");
         let dir = PathBuf::from(env::var_os("OUT_DIR").unwrap());
         let resource = dir.join("app.res");
         let rc = dir.join("app.rc");

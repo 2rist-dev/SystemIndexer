@@ -49,6 +49,55 @@ def qt(gui, data, steps, screenshots=None, on_start=None):
             proc.wait()
 
 
+def background(cli, gui, base):
+    from contextlib import closing
+    from mcp_stdio import Client
+    root = base/'Фоновая проверка'
+    data = base/'Watcher'
+    data.mkdir()
+    root.mkdir()
+    db = data/'index.sqlite'
+    subprocess.run([cli,'scan',db,root],check=True,capture_output=True,timeout=20)
+    (data/'settings.ini').write_text('[General]\nfirstSetup=false\nautoUpdate=true\n',encoding='utf8')
+    steps = [
+        {'until':'ready && !busy && !summaryBusy && state.live_roots===1',
+         'assert':'summary.rows[0].checked_at>0 && startupState===0 && !trayReady'},
+        {'eval':'setStartup(true);setTray(true)','assert':'trayReady && startupState===1'},
+        {'eval':'close()'},
+        {'until':'!visible && trayReady','wait':400},
+        {'until':'!summaryBusy && summary.rows[0].files===1 && !visible','eval':'trayAction("open")'},
+        {'until':'visible','eval':'trayAction("toggle")'},
+        {'until':'!autoEnabled && state.live_roots===0','eval':'trayAction("toggle")'},
+        {'until':'autoEnabled && state.live_roots===1','eval':'setStartup(false);setTray(false);go("scan")'},
+        {'assert':'startupState===0 && !trayReady && !indexError && !problem && visible'},
+    ]
+    observed = []
+    def observe(proc, session):
+        deadline = time.monotonic()+20
+        with closing(Client(cli, db)) as reader:
+            while proc.poll() is None and time.monotonic()<deadline:
+                log = session/'events.log'
+                if log.is_file() and '!visible && trayReady' in log.read_text('utf8'):
+                    assert '--background' in (session/'startup.ini').read_text('utf8')
+                    target = root/'извне.txt'
+                    target.write_bytes(b'123')
+                    while time.monotonic()<deadline:
+                        rows = reader.call('search_files',name=target.name,mode='exact')['rows']
+                        if rows:
+                            assert rows[0]['bytes']==3
+                            status = reader.call('index_status')
+                            assert status['access']=='read_only' and status['rows'][0]['pending']==0
+                            assert status['rows'][0]['updated_at'] or status['rows'][0]['checked_at']
+                            observed.append(True)
+                            return
+                        time.sleep(.02)
+                    break
+                time.sleep(.025)
+    qt(gui,data,steps,on_start=observe)
+    assert observed
+    print('PASS Qt hide to tray, isolated startup, read-only MCP live change, restore, pause and resume')
+
+
 def exercise(cli,gui,base,screenshots):
     data=base/'Data'
     data.mkdir()
@@ -291,6 +340,7 @@ if __name__=='__main__':
                  Path(scratch),Path(sys.argv[3]) if len(sys.argv)>3 else None)
 
         if sys.platform=='win32':
+            background(Path(sys.argv[1]).resolve(),Path(sys.argv[2]).resolve(),Path(scratch))
             cleaner(Path(sys.argv[1]).resolve(),Path(sys.argv[2]).resolve(),Path(scratch),
                     Path(sys.argv[3]) if len(sys.argv)>3 else None)
             registry(Path(sys.argv[2]).resolve(),Path(scratch),

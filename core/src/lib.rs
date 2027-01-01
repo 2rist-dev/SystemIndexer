@@ -10,6 +10,7 @@ pub mod mcp;
 mod mft;
 pub mod monitor;
 pub mod ntfs;
+pub mod roots;
 mod paths;
 pub mod scan;
 pub mod search;
